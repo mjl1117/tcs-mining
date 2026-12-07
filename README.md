@@ -17,7 +17,7 @@ unbroken.
 
 ![Rule graph](docs/img/rulegraph.png)
 
-26 rules. Regenerate after any change to the workflow:
+28 rules plus `all`. Regenerate after any change to the workflow:
 
 ```bash
 snakemake --rulegraph | dot -Tpng -Gdpi=140 -o docs/img/rulegraph.png
@@ -26,9 +26,15 @@ snakemake --rulegraph | dot -Tpng -Gdpi=140 -o docs/img/rulegraph.png
 Reading it top to bottom: a TCS-specific profile database is cut out of Pfam-A,
 genomes are downloaded from NCBI and scanned with HMMER, proteins are split into
 HK and RR sets, clustered with MMseqs2 to one representative per cluster, then
-taken down three independent branches — phylogeny (MAFFT + FastTree, **one tree
-per family**), all-vs-all homology (MMseqs2), and the chimera-scoring branch.
-All of it converges on `tcschimera_parts`, the rule at the bottom.
+taken down three independent branches — phylogeny (**one tree per family, built
+from the conserved catalytic core**, not from full-length proteins), all-vs-all
+homology (MMseqs2), and the chimera-scoring branch. All of it converges on
+`tcschimera_parts`, the rule at the bottom.
+
+`reps_domtbl` is the rule the right-hand side hangs off: a `--domtblout` search
+over each family's cluster representatives, giving per-domain residue ranges
+rather than a presence call. Three things need coordinates — the phylogenetic
+core, the HAMP junction, and the hand-off's HAMP columns — and all three read it.
 
 ## The hand-off
 
@@ -91,11 +97,14 @@ working `python` with pandas and biopython. The rules call `python`, not
 `python3`; if yours is a `pyenv` shim pointing at nothing, every analysis rule
 fails with a bare exit 1.
 
-Four stages cannot be provisioned and are off by default, because the software
-is not redistributable or not installable from conda: ESMFold folding and
-eggNOG-mapper (expect a conda env named `esmfold-env`), RFDiffusion (a local
-checkout and weights), and AlphaFold3 (a local installation). See `stages:` in
-`config/config.yaml`.
+Two stages cannot be provisioned and are off by default, because the software is
+not on a public conda channel: **linker design** (the Remodel backend needs
+PyRosetta, which needs a licensed channel; the RFDiffusion backend needs a local
+checkout plus weights) and **AF3 screening** (a local AlphaFold3 installation).
+Name your own env in `config.yaml` as `pyrosetta_env` if you have one. Everything
+else, ESMFold and ProstT5 included, comes out of `workflow/envs/` — those two
+download model weights from HuggingFace on first use and want a GPU. See
+`stages:` in `config/config.yaml` for what each one costs.
 
 ## Running it
 
@@ -105,9 +114,16 @@ snakemake --use-conda -j 8
 
 Out of the box that runs `config/genomes_demo.txt` — six complete reference
 genomes, ~19,000 proteins. Measured on an M-series Mac, 14 logical cores:
-17 s to cut the Pfam subset, ~90 s for the six domain scans, 47 s for
+17 s to cut the Pfam subset, ~90 s for the six domain scans, under a minute for
 everything downstream. 158 kinases and 190 regulators found, 149 and 114
 clusters, both trees built, 70 cognate HK/RR gene pairs, 6 HAMP swap pairs.
+
+The phylogeny on that set: all 149 kinase representatives kept a HisKA +
+HATPase_c core (median 176 aa) and aligned to 428 columns, trimmed to 177 at
+89.5% occupancy; 113 of 114 regulators kept a receiver core (median 111 aa,
+one dropped below the 50 aa floor) and trimmed to 110 columns at 97.0%. Both
+trees in seconds. Those occupancy figures are the number to watch — see the
+first caveat below for what they look like when the stage is wrong.
 
 For the real thing, point `genomes:` at `config/genomes_curated_200.txt` and
 expect hours plus ~1.6 GB of genomes.
@@ -145,23 +161,76 @@ per-model work. Throughput comes from running more jobs at once. The full
 | `results/domains/{genome}.tbl` | HMMER per-genome domain hits |
 | `results/clusters/{hk,rr}_clusters/clusters.tsv` | MMseqs2 cluster assignments |
 | `results/representatives/{hk,rr}_reps.faa` | one sequence per cluster |
+| `results/domains/{hk,rr}_reps_domtbl.txt` | per-domain residue ranges on the representatives |
+| `results/alignment/{hk,rr}_core_trimmed.faa` | the catalytic core each tree is built from |
 | `results/phylogeny/{hk,rr}_tree.treefile` | FastTree ML tree, one per family |
 | `results/homology/*.m8` | all-vs-all MMseqs2, within and across types |
 | `results/operons/{genome}.tsv` | adjacent HK/RR gene pairs |
 | `results/chimera_targets/chimera_candidates.tsv` | scored regulator DBD-swap candidates |
 | `results/chimera_targets/hamp_swap_candidates.tsv` | HAMP-centric sensor-swap pairs |
+| `results/chimera_targets/hamp_swap_parts.tsv` | the same, flattened per protein, for the structural branch |
+| `results/esmfold_parts/esm_manifest.tsv` | ESMFold models of the mined sensor-swap proteins |
 | `results/deepcoil/hamp_register_predictions.tsv` | HAMP heptad register analysis |
 | **`results/tcschimera/parts.tsv`** | **the hand-off to tcschimera** |
 
 ## Things worth knowing before trusting a result
 
-**HK and RR are treed separately, on purpose.** They share no alignable core —
-kinases carry HAMP / HisKA / HATPase_c, regulators carry REC / Trans_reg_C — so
-a joint alignment is not a compromise, it is nonsense. The one this replaced was
-6,455 x 50,048 at 98.93% gaps: 93x wider than the median sequence in it, at
-1.07% occupancy. FastTree needed roughly 8.7 h to infer a tree from that, and
-the tree meant nothing regardless of how long it ran. If you see a rule or
-script that merges them, it is a regression.
+**The trees are of catalytic cores, not of proteins, and that is not a
+shortcut.** Two things had to be fixed here, one layer apart, and both produced
+a tree that looked fine and meant nothing.
+
+HK and RR are treed separately. They share no alignable core — kinases carry
+HAMP / HisKA / HATPase_c, regulators carry REC / Trans_reg_C — so a joint
+alignment is not a compromise, it is nonsense. The one this replaced was
+6,455 x 50,048 at 98.93% gaps, 93x wider than the median sequence in it, and
+FastTree needed roughly 8.7 h on it. If you see a rule or script that merges
+them, it is a regression.
+
+Splitting by family was necessary and not sufficient. Full-length HK still gave
+4,152 x 38,274 at 98.29% gaps — **14.8x wider than its own longest sequence**,
+which is the diagnostic: an alignment wider than its longest member means the
+sequences were stacked in non-overlapping column ranges, not aligned. The
+remaining divergence is *within* each family, because two kinases share only
+their catalytic core and their sensor domains are unrelated by design. That
+variability is the biology this workflow mines; it is not phylogenetic signal.
+
+So each family's core is excised before alignment — HisKA + HATPase_c for HK,
+Response_reg for RR, from `--domtblout` sequence coordinates — and sparse
+insertion columns are trimmed. On the 200-genome set that is 4,090 x 165 at 86%
+occupancy in 44 s, against ~3.5 h for the full-length split version, with no
+sequence lost to trimming. `hk_core_domains` / `rr_core_domains` /
+`alignment_min_occupancy` in `config.yaml` change the marker set. **If a run
+reports low single-digit occupancy, the tree is not weak, it is meaningless** —
+`extract_core_domains` and `trim_alignment` both print the figures.
+
+**Structures come from folding the mined protein, not from its best hit.** The
+structural branch used to reach AlphaFold DB through each protein's DIAMOND
+Swiss-Prot best hit. A best hit is a homolog: 32–65% identity over these
+candidates, with lengths differing by up to +287 residues. Domain coordinates
+are measured on the *mined* sequence, so indexing them into a homolog's model
+mixes two numbering systems — sometimes loudly (`Pose::residue(seqpos) out of
+range`), otherwise by placing the junction at the wrong residue. ESMFold folds
+the mined sequence, so residue *i* of the model is residue *i* of the domtbl.
+It is the less accurate predictor, and poor over membrane helices in
+particular; correct numbering matters more here than model quality. The AF2
+download rules remain for the RR DBD-swap branch, which indexes nothing into
+them.
+
+**Linker design is unfinished.** `stages: linker_design` is off, and should
+stay off. The design matrix and Remodel blueprints are built correctly and
+`--dry-run` is informative, but the heptad-insertion path does not yet produce
+usable models. Do not read a design out of that stage as a result.
+
+**Three stages used to exit 0 while producing nothing. Assume there is a
+fourth.** Each was silent, plausible and uniformly wrong: a pinned AlphaFold DB
+file version (`model_v4`, long retired, so every request 404'd — and a 404 was
+reported as "not in AF2 DB", a claim about the database the code never checked);
+a `--domtblout` parser reading the domain name from the target-length column, so
+`domain == "HAMP"` never matched and every candidate was skipped; and a filter
+for `HK_sensor_swap` applied to the one table that contains none of them. In all
+three the components worked and the wiring was stale, which is why none of them
+raised. `tests/test_domtbl_offsets.py` pins the column offsets. When a stage
+reports success, check that its output has rows in it.
 
 **The ProstT5 crossover score ranks positions within a pair; it does not say a
 pair is worth building.** Pair-level AUC against shuffled pairs is 0.672

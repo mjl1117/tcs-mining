@@ -1,7 +1,7 @@
 """Build the profile database the domain search runs against.
 
 The workflow used to point `hmmsearch` at the whole of Pfam-A — 53,275 profiles,
-~3.4 GB — while everything downstream reads hits for 14 accessions. That is
+~3.4 GB — while everything downstream reads hits for 15 accessions. That is
 ~3,800x more profiles than the pipeline has any use for, and it dominated the
 runtime of a full run: 3 h 04 m for the 199-genome domain scan.
 
@@ -12,7 +12,7 @@ library at all (291 s at `--cpu 2` against 294 s at `--cpu 8`, a 0.99x speedup,
 with user time pinned near 465 s in both arms). Shrinking the thing being
 streamed is the only lever that moves that number.
 
-What it costs: the per-genome `.tbl` files carry hits for these 14 accessions
+What it costs: the per-genome `.tbl` files carry hits for these 15 accessions
 and nothing else. Everything this workflow computes reads only these, so no
 downstream result changes — but a `.tbl` from a subset run is not interchangeable
 with one from a full run, and mixing them silently would be a real problem. They
@@ -44,10 +44,14 @@ TCS_PFAM_ACCESSIONS = [
     "PF00672",   # HAMP
 
     # Response regulator receiver domain. Required by NAME ("Response_reg") by
-    # the HK/RR classifier — see above.
+    # the HK/RR classifier — see above. It is also the whole of the RR
+    # phylogenetic core: rr_core_domains in config.yaml names it by accession,
+    # and the RR tree is built from these residues and nothing else.
     "PF00072",   # Response_reg
 
     # DHp / phosphoacceptor — the histidine-phosphotransfer half of a kinase.
+    # With PF02518 below, this is the HK phylogenetic core (hk_core_domains):
+    # the only part of a sensor kinase that is alignable across the family.
     # PF00512 and PF07730 (HisKA, HisKA_3) are also what the classifier needs by
     # name to call a protein a histidine kinase at all. HATPase_c alone is not
     # enough and never was: Hsp90, GyrB and MutL all carry it.

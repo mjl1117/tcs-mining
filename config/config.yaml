@@ -8,7 +8,7 @@
 # The FTP location of each is derived from the id, so no metadata download is
 # needed to fetch a genome.
 #
-#   config/genomes_demo.txt         8 reference organisms — minutes, start here
+#   config/genomes_demo.txt         6 reference organisms — minutes, start here
 #   config/genomes_curated_200.txt  the 200-genome set behind the numbers in
 #                                   the README; hours, and ~1.6 GB of genomes
 #
@@ -43,7 +43,8 @@ stages:
   crossover_scoring: false   # downloads ProstT5 (~11 GB) from HuggingFace
   validation:        false   # checks results against well_characterized_tcs.tsv
   figures:           false   # matplotlib/seaborn/umap figure stack
-  rfdiffusion:       false   # needs a local RFDiffusion checkout + weights
+  junction_design:   false   # ESMFold of the mined proteins, then design inputs
+  linker_design:     false   # WORK IN PROGRESS — see below; needs PyRosetta
   af3_screening:     false   # prepares AF3 JSONs; scoring needs AF3 itself
 
 # ─── tcschimera hand-off ──────────────────────────────────────────────────────
@@ -66,9 +67,31 @@ handoff_cross_family_donors: false
 # inflated cluster sizes and phase-coherence scores by pseudo-replication.
 max_per_genus: 5
 
+# ─── Phylogeny ────────────────────────────────────────────────────────────────
+# The conserved core each family's tree is built from — the only part of these
+# proteins that is alignable across the family. Everything outside it is excised
+# before alignment. HK: HisKA (the DHp phosphoacceptor domain) + HATPase_c (the
+# catalytic ATP-binding domain). RR: Response_reg (the receiver domain).
+#
+# Full-length alignment of the same representatives gives 98.3% gaps and a tree
+# that says nothing; the core gives 86% occupancy in 44 s. See
+# workflow/rules/phylogeny.smk for the measurements. Any accession you put here
+# must be in the profile database the domain search ran against.
+hk_core_domains: "PF00512,PF02518"
+rr_core_domains: "PF00072"
+# Columns below this fraction of non-gap residues are dropped after alignment.
+# A column present in 2% of sequences supports no split among the other 98%.
+alignment_min_occupancy: 0.5
+
 # ─── AlphaFold2 download ──────────────────────────────────────────────────────
+# No file version is pinned here on purpose. The download script asks AlphaFold
+# DB's prediction API which file exists and uses the URL it reports. The old
+# behaviour was to build a URL for model_v4; AFDB is on v6 and v3-v5 are
+# retired, so every request 404'd, was reported as "not in AF2 DB", and no
+# structure was ever downloaded while the stage exited 0. Pinning any version
+# only moves the expiry date.
 alphafold_max_structures: 150
-alphafold_version: 4
+alphafold_hamp_max_structures: 150
 
 # ─── HAMP linker window (heptad register analysis) ───────────────────────────
 deepcoil_upstream_residues: 30
@@ -104,7 +127,29 @@ af3_top_n: 10
 af3_run_local: false
 af3_dir: "~/alphafold3"
 
-# ─── RFDiffusion linker design ────────────────────────────────────────────────
+# ─── ESMFold of the mined sensor-swap proteins ───────────────────────────────
+# How many proteins to fold for junction design, top-ranked by how many swap
+# pairs each takes part in. These are the MINED proteins themselves, not AFDB
+# models of their Swiss-Prot best hits: the design indexes domain coordinates
+# measured on the mined sequence into the structure, and a best hit is a homolog
+# (32-65% identity here, lengths differing by up to +287 residues), so a model
+# of it would put the junction at the wrong residue. See rules/alphafold.smk.
+esmfold_parts_n: 10
+
+# ─── Junction linker design ──────────────────────────────────────────────────
+# WORK IN PROGRESS. The design matrix and blueprints are built correctly and
+# --dry-run is informative, but the heptad-insertion path does not yet produce
+# usable models. Do not read a design out of this stage as a result.
+#
+# Backend: "remodel" (RosettaRemodel via PyRosetta — CPU, no weights, states
+# the heptad-register constraint in a blueprint) or "rfdiffusion" (needs a GPU
+# and a weights download). This is the one stage --use-conda cannot provision:
+# PyRosetta is not on a public conda channel, and RFDiffusion is a git checkout.
+linker_design_backend: remodel
+pyrosetta_env: pyrosetta_env     # conda env name holding PyRosetta
+linker_n_designs: 5
+linker_heptads: 1                # try lengths within +/- this many heptads
+linker_max_gap: 40               # skip wider gaps: those span the TM helices
 rfdiffusion_path: "~/RFdiffusion"
 rfdiffusion_n_candidates: 10
 rfdiffusion_n_designs: 10

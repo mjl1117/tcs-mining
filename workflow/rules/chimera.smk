@@ -222,6 +222,41 @@ rule hamp_centric_swap_candidates:
         """
 
 
+rule hamp_swap_parts:
+    """Flatten the per-pair HAMP swap table to a per-protein parts table.
+
+    This is the join the structural branch was missing. download_alphafold.py
+    and prepare_rfdiffusion.py are per-protein and filter on
+    chimera_type == "HK_sensor_swap"; they were pointed at
+    chimera_candidates.tsv, which is 100% RR_DBD_swap. The filter matched
+    nothing, so both stages wrote empty tables and exited 0 -- a stage reporting
+    success while producing nothing, because the wiring was stale while every
+    component worked.
+
+    hamp_swap_candidates.tsv holds the sensor-swap PAIRS (6,096 on the
+    200-genome set). A structure is a property of a protein, so flatten to the
+    distinct proteins (429, of which 419 have a Swiss-Prot accession), attach
+    the accession the AlphaFold fetch needs and the MMseqs2 cluster size, and
+    emit the columns both scripts expect. Neither script's logic changes.
+    """
+    input:
+        swaps      = "results/chimera_targets/hamp_swap_candidates.tsv",
+        annotation = "results/annotation/hk_annotation.tsv",
+        clusters   = "results/clusters/hk_clusters/clusters.tsv",
+    output:
+        "results/chimera_targets/hamp_swap_parts.tsv"
+    conda:
+        "../envs/python.yaml"
+    shell:
+        """
+        python {SCRIPTS}/hamp_swaps_to_parts.py \
+            --swaps      {input.swaps} \
+            --annotation {input.annotation} \
+            --clusters   {input.clusters} \
+            --output     {output}
+        """
+
+
 rule run_esmfold:
     """Run ESMFold on HAMP chimera candidates for domain-aware pLDDT.
 
@@ -362,10 +397,12 @@ rule setup_eggnogmapper:
     """
     output:
         db = "data/eggnog_db/eggnog.db",
+    conda:
+        "../envs/eggnog.yaml"
     shell:
         """
         mkdir -p data/eggnog_db
-        conda run -n esmfold-env -- download_eggnog_data.py \
+        download_eggnog_data.py \
             -y \
             -D \
             -H -d 2 --dbname Bacteria \
@@ -386,8 +423,14 @@ rule annotate_eggnogmapper:
 
     Requires setup_eggnogmapper to have been run first.
 
-    Note: eggNOG-mapper must be run in the esmfold-env (Python 3.11) because
-    eggnog-mapper is not compatible with Python 3.14 used by tcs-env.
+    eggNOG-mapper gets an env of its own (envs/eggnog.yaml) because it does not
+    build on the Python the rest of the workflow uses.
+
+    Neither of these two rules is reachable from `rule all` or from any
+    `stages:` flag: the annotation they produce is not read by anything
+    downstream. They are here to be asked for by name, e.g.
+    `snakemake --use-conda results/annotation/eggnogmapper/hk_reps.emapper.annotations`,
+    and they cost ~10 GB of database to do it.
     """
     input:
         db      = "data/eggnog_db/eggnog.db",
@@ -395,10 +438,12 @@ rule annotate_eggnogmapper:
     output:
         "results/annotation/eggnogmapper/hk_reps.emapper.annotations"
     threads: 8
+    conda:
+        "../envs/eggnog.yaml"
     shell:
         """
         mkdir -p results/annotation/eggnogmapper
-        conda run -n esmfold-env -- emapper.py \
+        emapper.py \
             -i     {input.hk_reps} \
             --data_dir data/eggnog_db \
             -m     hmmer \
@@ -506,10 +551,12 @@ rule fold_chimeras:
     params:
         device     = config.get("esmfold_device", "auto"),
         max_length = config.get("esmfold_max_length", 1000),
+    conda:
+        "../envs/torch.yaml"
     shell:
         """
         mkdir -p results/chimera_design/esmfold
-        conda run -n esmfold-env --python {SCRIPTS}/run_esmfold.py \
+        python {SCRIPTS}/run_esmfold.py \
             --screen_tsv    {input.screen_tsv} \
             --hk_reps       {input.faa} \
             --hamp_fasta    {input.hamp_faa} \

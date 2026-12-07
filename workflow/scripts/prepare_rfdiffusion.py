@@ -36,6 +36,29 @@ SENSOR_DOMAINS = {
 KINASE_DOMAINS = {"HAMP", "HisKA", "HisKA_3", "HisK_5", "HATPase_c"}
 
 
+# HMMER --domtblout field offsets, 0-based. Spelled out because this parser
+# previously read four of them wrong and the stage still exited 0:
+#
+#   0  target name   the protein (hmmsearch puts the HMM in the query slot)
+#   2  tlen          target length  <- was read as the domain name
+#   3  query name    the Pfam domain, e.g. HAMP
+#   4  query acc     e.g. PF00672.x
+#  11  c-Evalue      <- was read as the domain score
+#  13  score         per-domain bit score
+#  15  hmm from      coordinates in the PROFILE  <- was read as sequence coords
+#  16  hmm to
+#  17  ali from      coordinates in the SEQUENCE: what a contig needs
+#  18  ali to
+#
+# Reading the name from field 2 meant `domain` was always an integer string,
+# so `d == "HAMP"` never matched, get_sensor_end_hamp_start returned
+# (None, None) for every protein, and every candidate was skipped with
+# "no HAMP domain in domtbl" -- while the script exited 0 and wrote an empty
+# table. This is the same off-by-one class of bug as the --tblout accession
+# field: silent, plausible, and uniformly wrong.
+C_TARGET, C_QNAME, C_SCORE, C_ALI_FROM, C_ALI_TO = 0, 3, 13, 17, 18
+
+
 def parse_domtbl_full(domtbl_path):
     """Parse HMMER --domtblout → per-protein list of (domain, ali_from, ali_to, score)."""
     hits = {}
@@ -44,13 +67,13 @@ def parse_domtbl_full(domtbl_path):
             if line.startswith("#") or not line.strip():
                 continue
             parts = line.split()
-            if len(parts) < 17:
+            if len(parts) <= C_ALI_TO:
                 continue
-            protein = parts[0]
-            domain = parts[2]
-            score = float(parts[11])
-            ali_from = int(parts[15])
-            ali_to = int(parts[16])
+            protein = parts[C_TARGET]
+            domain = parts[C_QNAME]
+            score = float(parts[C_SCORE])
+            ali_from = int(parts[C_ALI_FROM])
+            ali_to = int(parts[C_ALI_TO])
             hits.setdefault(protein, []).append((domain, ali_from, ali_to, score))
     return hits
 
@@ -110,14 +133,22 @@ def main():
     domain_hits = parse_domtbl_full(args.domtbl)
 
     # Focus on HK_sensor_swap with AF2 structures and known HAMP boundaries
+    # uniprot_id is carried when the manifest has it (the AF2 path) and left
+    # blank when it does not (the ESMFold path folds the mined protein itself,
+    # so there is no UniProt accession in the loop at all).
+    merge_cols = ["protein_id", "af2_pdb"]
+    if "uniprot_id" in af2.columns:
+        merge_cols.insert(1, "uniprot_id")
+
     hk_candidates = (
         candidates[candidates["chimera_type"] == "HK_sensor_swap"]
         .sort_values("cluster_size", ascending=False)
-        .merge(af2[["protein_id", "uniprot_id", "af2_pdb"]],
-               on="protein_id", how="left")
+        .merge(af2[merge_cols], on="protein_id", how="left")
         .dropna(subset=["af2_pdb"])
         .head(args.n_candidates)
     )
+    if "uniprot_id" not in hk_candidates.columns:
+        hk_candidates = hk_candidates.assign(uniprot_id=None)
 
     rows = []
     for _, row in hk_candidates.iterrows():
@@ -130,15 +161,36 @@ def main():
             print(f"  Skip {pid}: no HAMP domain in domtbl")
             continue
 
+        if not Path(pdb_path).exists():
+            # Skip rather than abort: one absent structure should not discard
+            # every other candidate's design inputs.
+            print(f"  Skip {pid}: structure missing at {pdb_path}")
+            continue
+
         chain_len = get_pdb_chain_length(pdb_path)
         if chain_len == 0:
             print(f"  Skip {pid}: PDB chain A empty or unreadable")
             continue
 
-        # RFDiffusion contig: fix sensor → design linker (5-20 aa) → fix HAMP+kinase
-        # Linker range chosen to span natural range; post-filter by mod-7 phase
-        linker_min = max(5, sensor_end - hamp_start + 3)
-        linker_max = min(30, sensor_end - hamp_start + 15)
+        # RFDiffusion contig: fix sensor → design linker → fix HAMP+kinase.
+        #
+        # The operands here used to be reversed: `sensor_end - hamp_start`,
+        # which is negative by construction (the sensor ends BEFORE HAMP
+        # begins). With real coordinates flowing through -- sensor_end 51,
+        # hamp_start 171 -- that gave linker_min 5 and linker_max -105, i.e. a
+        # contig "A1-51/5--105/A171-..." with an inverted, negative range. It
+        # never surfaced because the domtbl parser above was reading the domain
+        # name from the wrong field, so no protein ever reached this line.
+        #
+        # Range: one full heptad either side of the natural length, floored at
+        # 5. Spanning 7 residues in each direction guarantees at least one
+        # length congruent to the original mod 7 is always sampleable, which is
+        # what the downstream phase filter (Hatstat 2025) selects on. A
+        # narrower window can exclude every in-phase length and leave nothing
+        # to keep.
+        gap = hamp_start - sensor_end
+        linker_min = max(5, gap - 7)
+        linker_max = max(linker_min, gap + 7)
         contig = f"A1-{sensor_end}/{linker_min}-{linker_max}/A{hamp_start}-{chain_len}"
 
         rows.append({

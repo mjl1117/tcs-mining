@@ -101,21 +101,30 @@ sys.stderr.write(f"[tcs-mining] {len(genomes)} genomes from {config['genomes']}\
 
 # ------------------------------------------------------------ profile database
 # Which HMM library the domain search runs against. The full Pfam-A release is
-# 53,275 profiles and ~3.4 GB; the workflow's downstream code reads 14
+# 53,275 profiles and ~3.4 GB; the workflow's downstream code reads 15
 # accessions out of it, so the subset is the default and the full library is one
 # config key away. See rules/domains.smk for the measured cost of each.
 PFAM_MODE = config.get("pfam_mode", "subset")
 if PFAM_MODE not in ("subset", "full"):
     raise WorkflowError(
-        f"pfam_mode: {PFAM_MODE!r} — expected 'subset' (the 14 TCS accessions, "
+        f"pfam_mode: {PFAM_MODE!r} — expected 'subset' (the 15 TCS accessions, "
         "minutes per proteome) or 'full' (all of Pfam-A, ~90 min per proteome)")
 PFAM_FULL = config.get("pfam_full", "data/pfam/Pfam-A.hmm")
 PFAM_SUBSET = config.get("pfam_subset", "data/pfam/pfam_tcs_subset.hmm")
 PFAM_DB = PFAM_SUBSET if PFAM_MODE == "subset" else PFAM_FULL
 
 
+# ----------------------------------------------------------------- wildcards
+# `type` is the protein family: hk (sensor histidine kinase) or rr (response
+# regulator). Several rules are shared between the two and differ only in their
+# input FASTA, so they carry it as a wildcard. Declared here, before the
+# includes, so the constraint reaches every rule however the files are ordered.
+wildcard_constraints:
+    type = "hk|rr"
+
+
 # -------------------------------------------------------------------- includes
-include: "rules/pfam.smk"                   # 14-accession Pfam subset
+include: "rules/pfam.smk"                   # 15-accession Pfam subset
 include: "rules/genomes.smk"                # RefSeq download
 include: "rules/domains.smk"                # Pfam HMM search
 include: "rules/extract_hk_rr.smk"          # HK/RR extraction + classification CSV
@@ -125,14 +134,14 @@ include: "rules/clustering.smk"             # MMseqs2 clustering (HK and RR apar
 include: "rules/representatives.smk"        # one sequence per cluster
 include: "rules/operons.smk"                # operon / gene-pair detection
 include: "rules/promoters.smk"              # characterized output promoters
-include: "rules/phylogeny.smk"              # MAFFT + FastTree, one tree per family
+include: "rules/phylogeny.smk"              # core domains + MAFFT + FastTree, per family
 include: "rules/homology.smk"               # all-vs-all MMseqs2
 include: "rules/chimera.smk"                # DIAMOND annotation + chimera scoring
 include: "rules/handoff.smk"                # tcschimera parts table  <-- the hand-off
 include: "rules/audit.smk"                  # species diversity audit
-include: "rules/alphafold.smk"              # AlphaFold2 structure download (EBI)
+include: "rules/alphafold.smk"              # AF2 downloads + ESMFold of mined proteins
 include: "rules/deepcoil.smk"               # HAMP linkers + heptad register
-include: "rules/rfdiffusion.smk"            # RFDiffusion linker design
+include: "rules/rfdiffusion.smk"            # junction design inputs + linker design
 include: "rules/validation.smk"             # checks against well_characterized_tcs.tsv
 include: "rules/visualize.smk"              # result figures
 include: "rules/crossover.smk"              # ProstT5 crossover scoring
@@ -181,15 +190,26 @@ CORE_TARGETS = [
 OPTIONAL_TARGETS = {
     # needs assembly_summary.txt (~250 MB) for taxonomy
     "audit": ["results/diversity_audit/diversity_audit_summary.txt"],
-    # needs network access to EBI, and UniProt accessions for the candidates
+    # needs network access to EBI, and UniProt accessions for the candidates.
+    # Two manifests, because the DBD-swap and sensor-swap candidate sets share
+    # no proteins — see rules/alphafold.smk.
     "alphafold": ["results/alphafold/af2_manifest.tsv",
+                  "results/alphafold/af2_hamp_manifest.tsv",
                   "results/deepcoil/af2_plddt_analysis.tsv"],
     # needs network access to UniProt + EBI; ESMFold needs torch and a GPU
     "structure_screen": ["results/chimera_screen/hamp_chimera_screen.tsv"],
     # downloads ProstT5 (~11 GB) from HuggingFace on first use
     "crossover_scoring": ["results/crossover/prostt5_crossover_scores.tsv"],
-    # needs a local RFDiffusion checkout
-    "rfdiffusion": ["results/rfdiffusion/candidates_for_design.tsv"],
+    # ESMFold models of the MINED sensor-swap proteins (not AFDB models of
+    # their homologs), then the junction design inputs built from them. Needs
+    # torch and downloads esmfold_v1 from HuggingFace on first use.
+    "junction_design": ["results/esmfold_parts/esm_manifest.tsv",
+                        "results/rfdiffusion/candidates_for_design.tsv"],
+    # WORK IN PROGRESS, and the one stage --use-conda cannot provision: the
+    # remodel backend needs PyRosetta (licensed channel) and the rfdiffusion
+    # backend needs a checkout plus weights. The heptad-insertion path does not
+    # produce usable models yet. See rules/rfdiffusion.smk.
+    "linker_design": ["results/linker_design/designs/"],
     # prepares AF3 input JSONs; scoring needs a local AlphaFold3 or the web server
     "af3_screening": ["results/af3_screening/af3_dbd_promoter_scores.tsv"],
     "validation": ["results/validation/validation_summary.txt"],

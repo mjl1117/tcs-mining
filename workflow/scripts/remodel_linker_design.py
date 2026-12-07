@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Design sensor->HAMP junction linkers with RosettaRemodel (PyRosetta).
+
+Why Remodel rather than diffusion
+---------------------------------
+The constraint on this junction is not "find a plausible backbone" -- it is
+"produce a HELICAL connection whose length is congruent to the natural length
+mod 7". HAMP transmits signal through a register-locked helical connection, so
+the heptad phase is the design objective, not a post-hoc filter.
+
+The RFDiffusion path samples linker lengths over a range and then discards
+every design not congruent mod 7, throwing away roughly six sevenths of the
+compute to enforce a constraint a Remodel blueprint can simply state. Remodel
+also takes the secondary structure as an input: writing `H` for the inserted
+residues asks for a helix directly, where generic loop closure (KIC/CCD) would
+optimise for a well-closed FLEXIBLE connection -- structurally valid and
+functionally dead for a register-transmitting junction.
+
+Practical reasons it is the default here: PyRosetta is installed
+(pyrosetta_env), it runs on CPU, and it needs no model weights. RFDiffusion is
+not installed on this machine and needs a GPU plus a weights download.
+
+Blueprint format
+----------------
+One line per residue of the new pose:
+
+    <original_resnum> <aa> <operation>
+
+  `0 x L`   insert a new residue, no parent position (we emit `H` not `L`)
+  `N . `    keep residue N exactly as-is, no redesign
+  `N A H`   keep residue N's position, redesign as helix
+
+We fix everything outside the linker (`.`) and insert the designed segment, so
+the sensor and the HAMP/kinase core keep their input coordinates.
+
+Lengths tried
+-------------
+Only lengths congruent to the natural linker length mod 7, within
++/- `--heptads` heptads. That is the whole point: every design that comes out
+is already in phase, so nothing is filtered away afterwards.
+
+Outputs
+-------
+  <outdir>/<protein_id>_len<N>_<i>.pdb   designed models
+  <outdir>/remodel_designs.tsv           one row per model, with score terms
+
+This script refuses rather than guesses: a candidate whose gap exceeds
+--max-gap is skipped and reported, because a 100+ residue "linker" spans the
+transmembrane helices and rebuilding those is not linker design.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+
+THREE_TO_ONE = {
+    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C", "GLN": "Q",
+    "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I", "LEU": "L", "LYS": "K",
+    "MET": "M", "PHE": "F", "PRO": "P", "SER": "S", "THR": "T", "TRP": "W",
+    "TYR": "Y", "VAL": "V",
+}
+
+
+def pdb_sequence(pdb_path):
+    """resnum -> one-letter code for chain A, read from CA records."""
+    seq = {}
+    with open(pdb_path) as fh:
+        for line in fh:
+            if (line.startswith("ATOM") and line[21] == "A"
+                    and line[12:16].strip() == "CA"):
+                aa = THREE_TO_ONE.get(line[17:20].strip().upper())
+                if aa:
+                    seq[int(line[22:26])] = aa
+    return seq
+
+
+def write_blueprint(path, chain_len, sensor_end, hamp_start, linker_len, seq):
+    """Blueprint fixing both flanks and inserting `linker_len` helical residues.
+
+    Residues 1..sensor_end and hamp_start..chain_len are kept untouched.
+    The natural residues strictly between them are replaced by the insert.
+
+    The middle column must be the residue's actual one-letter code. It was `.`
+    here, which Remodel could not read as an amino acid: it reported
+    "AA for build: VVVV..." across the whole chain -- i.e. it treated every
+    position as unassigned and tried to rebuild the entire protein as valine
+    instead of just the linker. `seq` therefore comes from the structure, so
+    the blueprint describes the pose Remodel is actually given.
+    """
+    natural = list(range(sensor_end + 1, hamp_start))   # the existing linker
+    with open(path, "w") as fh:
+        for i in range(1, sensor_end + 1):
+            fh.write(f"{i} {seq.get(i, 'A')} .\n")   # fixed sensor side
+
+        # Linker: reuse as many original positions as the target length allows,
+        # rebuilt as helix, and add `0 x H` lines for any net increase. Reusing
+        # positions rather than deleting them all and inserting fresh ones is
+        # what keeps the blueprint a complete description of the input pose.
+        reuse = natural[:linker_len]
+        for i in reuse:
+            fh.write(f"{i} {seq.get(i, 'A')} H\n")   # rebuild + design as helix
+        for _ in range(linker_len - len(reuse)):
+            fh.write("0 x H\n")                      # new residue, design as helix
+        # Any original linker residue beyond the target length is dropped, which
+        # is how a shorter linker is expressed.
+
+        for i in range(hamp_start, chain_len + 1):
+            fh.write(f"{i} {seq.get(i, 'A')} .\n")   # fixed HAMP + kinase core
+
+
+def in_phase_lengths(natural, heptads, floor=4):
+    """Lengths congruent to `natural` mod 7, within +/- heptads heptads."""
+    out = []
+    for k in range(-heptads, heptads + 1):
+        n = natural + 7 * k
+        if n >= floor:
+            out.append(n)
+    return sorted(set(out))
+
+
+def main():
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--candidates", required=True,
+                   help="results/rfdiffusion/candidates_for_design.tsv")
+    p.add_argument("--outdir", required=True)
+    p.add_argument("--n-designs", type=int, default=5,
+                   help="Remodel trajectories per length (default 5)")
+    p.add_argument("--heptads", type=int, default=1,
+                   help="Try natural length +/- this many heptads (default 1, "
+                        "i.e. three lengths: -7, 0, +7)")
+    p.add_argument("--max-gap", type=int, default=40,
+                   help="Skip candidates whose sensor->HAMP gap exceeds this. "
+                        "Above ~40 residues the span includes the TM helices, "
+                        "and rebuilding those is not linker design (default 40)")
+    p.add_argument("--quick", action="store_true",
+                   help="Rosetta remodel:quick_and_dirty -- much faster, "
+                        "coarser backbones. Use for a first pass to confirm "
+                        "the matrix runs before committing to full sampling.")
+    p.add_argument("--limit", type=int, default=None,
+                   help="Only design the first N blueprints of the plan.")
+    p.add_argument("--dry-run", action="store_true",
+                   help="Write blueprints and report the plan without running "
+                        "Rosetta. Use to check the design matrix cheaply.")
+    args = p.parse_args()
+
+    cand = pd.read_csv(args.candidates, sep="\t")
+    if cand.empty:
+        sys.exit(f"{args.candidates} is empty -- the upstream structural branch "
+                 f"produced no candidates, so there is nothing to design.")
+
+    outdir = Path(args.outdir)
+    (outdir / "blueprints").mkdir(parents=True, exist_ok=True)
+
+    plan, skipped = [], []
+    for _, r in cand.iterrows():
+        # Residues STRICTLY between the two anchors: hamp_start - sensor_end
+        # counts the span inclusive of one endpoint and is one too many. With
+        # the off-by-one, the "unchanged length" design asked for one residue
+        # more than exists, forcing a spurious insertion into a blueprint that
+        # should have reused every linker position as-is.
+        gap = int(r["hamp_start"]) - int(r["sensor_end"]) - 1
+        if gap > args.max_gap:
+            skipped.append((r["protein_id"], f"gap {gap} > {args.max_gap} (TM-spanning)"))
+            continue
+        # Read the sequence from the structure itself, and verify the model
+        # really covers the span the blueprint will describe. A structure of a
+        # different protein (a homolog) fails here instead of producing a
+        # blueprint indexed into the wrong numbering.
+        pdb_seq = pdb_sequence(r["af2_pdb"]) if Path(r["af2_pdb"]).exists() else {}
+        if not pdb_seq:
+            skipped.append((r["protein_id"], "no readable chain A"))
+            continue
+        if max(pdb_seq) < int(r["chain_length"]):
+            skipped.append((r["protein_id"],
+                            f"model has {max(pdb_seq)} res, table says "
+                            f"{int(r['chain_length'])}"))
+            continue
+
+        for n in in_phase_lengths(gap, args.heptads):
+            bp = outdir / "blueprints" / f"{r['protein_id']}_len{n}.bp"
+            write_blueprint(bp, int(r["chain_length"]),
+                            int(r["sensor_end"]), int(r["hamp_start"]), n,
+                            pdb_seq)
+            plan.append({
+                "protein_id": r["protein_id"],
+                "af2_pdb": r["af2_pdb"],
+                "sensor_end": int(r["sensor_end"]),
+                "hamp_start": int(r["hamp_start"]),
+                "natural_linker": gap,
+                "design_length": n,
+                "delta_heptads": (n - gap) // 7,
+                "blueprint": str(bp),
+            })
+
+    print(f"Design matrix: {len(plan)} blueprints "
+          f"over {cand.shape[0] - len(skipped)} candidates")
+    if skipped:
+        print(f"  skipped {len(skipped)}: "
+              f"{[f'{p}: {g}' for p, g in skipped[:5]]}")
+    if not plan:
+        sys.exit("No candidate passed --max-gap; nothing to design.")
+
+    plan_df = pd.DataFrame(plan)
+    plan_path = outdir / "remodel_plan.tsv"
+    plan_df.to_csv(plan_path, sep="\t", index=False)
+    print(f"  plan: {plan_path}")
+
+    if args.dry_run:
+        print("\n--dry-run: blueprints written, Rosetta not invoked.")
+        print(plan_df[["protein_id", "natural_linker", "design_length",
+                       "delta_heptads"]].head(12).to_string(index=False))
+        return
+
+    # Import PyRosetta only when actually designing, so --dry-run and the
+    # blueprint logic stay testable in an environment without it.
+    try:
+        import pyrosetta
+        from pyrosetta.rosetta.protocols.forge.remodel import RemodelMover
+    except ImportError:
+        sys.exit("PyRosetta not importable. It is not on a public conda "
+                 "channel, so `snakemake --use-conda` cannot provision it and "
+                 "none of this workflow's envs contain it. Install it into an "
+                 "env of your own and name that env in config.yaml as "
+                 "pyrosetta_env:\n"
+                 "  conda run -n pyrosetta_env python "
+                 "workflow/scripts/remodel_linker_design.py ...\n"
+                 "Or use --dry-run to inspect the design matrix without it.")
+
+    qd = "true" if args.quick else "false"
+    pyrosetta.init(f"-mute all -remodel:quick_and_dirty {qd} "
+                   f"-remodel:dr_cycles 3 -run:preserve_header")
+
+    sf = pyrosetta.get_fa_scorefxn()
+    rows = []
+    todo = plan[:args.limit] if args.limit else plan
+    for rec in todo:
+        pose_in = pyrosetta.pose_from_pdb(rec["af2_pdb"])
+        for i in range(args.n_designs):
+            pose = pose_in.clone()
+            # The blueprint option must be set BEFORE the mover is constructed:
+            # RemodelMover reads remodel:blueprint in its constructor, so
+            # setting it afterwards leaves the mover pointing at whatever the
+            # previous iteration used -- every design would come out built to
+            # the first blueprint in the plan.
+            pyrosetta.rosetta.basic.options.set_file_option(
+                "remodel:blueprint", rec["blueprint"])
+            rm = RemodelMover()
+            try:
+                rm.apply(pose)
+            except RuntimeError as e:
+                print(f"  {rec['protein_id']} len{rec['design_length']} "
+                      f"traj{i}: Remodel failed ({e})")
+                continue
+            out = (outdir /
+                   f"{rec['protein_id']}_len{rec['design_length']}_{i}.pdb")
+            pose.dump_pdb(str(out))
+            rows.append({**{k: v for k, v in rec.items() if k != "blueprint"},
+                         "trajectory": i,
+                         "model": str(out),
+                         "total_score": sf(pose),
+                         "n_residues": pose.total_residue()})
+
+    res = pd.DataFrame(rows)
+    res_path = outdir / "remodel_designs.tsv"
+    res.to_csv(res_path, sep="\t", index=False)
+    print(f"\nDesigns: {len(res)} models -> {res_path}")
+    if not res.empty:
+        print(res.groupby("design_length")["total_score"]
+                 .agg(["count", "min", "median"]).to_string())
+
+
+if __name__ == "__main__":
+    main()

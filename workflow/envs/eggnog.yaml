@@ -1,0 +1,13 @@
+# eggNOG-mapper: functional annotation of the HK representatives against
+# bacteria-specific eggNOG profiles.
+#
+# Pinned off the Python the rest of the workflow uses, because eggnog-mapper
+# does not build on 3.13+. That is the whole reason it gets an env of its own
+# rather than sharing envs/python.yaml.
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python >=3.9,<3.12
+  - eggnog-mapper >=2.1.12
+  - hmmer >=3.3

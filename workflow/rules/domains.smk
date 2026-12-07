@@ -35,3 +35,36 @@ rule hmmsearch_domains:
             {input.hmm} \
             {input.faa}
         """
+
+
+rule reps_domtbl:
+    """Per-domain coordinates for one family's cluster representatives.
+
+    --domtblout, not --tblout: per-DOMAIN hits carrying ali_from / ali_to, the
+    residue range of each domain instance on the sequence. Three consumers need
+    coordinates rather than a presence call:
+
+      1. phylogeny — excise each family's conserved catalytic core, so the
+         alignment covers the homologous part and nothing else
+         (rules/phylogeny.smk)
+      2. HAMP boundary extraction — linker phase scoring and heptad register
+         (rules/deepcoil.smk, rules/chimera.smk)
+      3. the tcschimera hand-off — HAMP coordinates per part, with provenance
+         (rules/handoff.smk)
+
+    Was hmmsearch_hk_reps_domtbl, HK only. Generalised over {type} because the
+    phylogeny stage needs an RR arm too, and the two searches differ in nothing
+    but their input FASTA.
+
+    Runs on the cluster representatives, not every protein in every genome.
+    """
+    input:
+        faa="results/representatives/{type}_reps.faa",
+        hmm=PFAM_DB
+    output:
+        "results/domains/{type}_reps_domtbl.txt"
+    threads: 8
+    conda:
+        "../envs/hmmer.yaml"
+    shell:
+        "hmmsearch --domtblout {output} --cpu {threads} {input.hmm} {input.faa} > /dev/null"

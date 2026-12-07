@@ -1,24 +1,32 @@
 rule prepare_rfdiffusion_inputs:
-    """Select top chimera candidates for RFDiffusion linker redesign.
+    """Turn sensor-swap parts plus structures into junction design inputs.
 
-    For each HK_sensor_swap candidate with an AF2 structure:
-      - Retrieve HAMP domain start from domtblout
-      - Estimate sensor domain end from last detected pre-HAMP domain
-      - Generate RFDiffusion contig string:
-          A1-{sensor_end}/5-20/A{hamp_start}-{chain_length}
-          (fix sensor → design 5-20 linker residues → fix HAMP onward)
+    For each HK_sensor_swap part with a structure:
+      - HAMP domain start from the domtbl (ali_from, the coordinate on the
+        SEQUENCE, not on the profile)
+      - sensor domain end from the last detected pre-HAMP domain
+      - a contig string: A1-{sensor_end}/{min}-{max}/A{hamp_start}-{chain_len}
+        (fix the sensor -> design the linker -> fix HAMP and the kinase core)
 
-    Contig design rationale (Hatstat 2025):
-      The linker range 5-20 encompasses natural TCS linker lengths.
-      Post-diffusion filtering keeps only designs where:
-        designed_linker_length ≡ original_linker_length (mod 7)
-      This enforces heptad register preservation without constraining
-      the exact linker length — allowing RFDiffusion to explore phase-compatible
-      linker geometries.
+    Linker length range: one full heptad either side of the natural length,
+    floored at 5. Spanning 7 residues in each direction guarantees at least one
+    sampleable length congruent to the original mod 7, which is what the phase
+    filter (Hatstat 2025) selects on -- a narrower window can exclude every
+    in-phase length and leave nothing to keep.
     """
     input:
-        candidates="results/chimera_targets/chimera_candidates.tsv",
-        af2_manifest="results/alphafold/af2_manifest.tsv"
+        # The HAMP sensor-swap parts table, NOT chimera_candidates.tsv. This
+        # stage filters for chimera_type == "HK_sensor_swap" and
+        # chimera_candidates.tsv contains none: 198 rows, all RR_DBD_swap. So it
+        # wrote an empty candidates_for_design.tsv and exited 0 on every run.
+        # See rule hamp_swap_parts in rules/chimera.smk.
+        candidates="results/chimera_targets/hamp_swap_parts.tsv",
+        # ESMFold models of the mined proteins, not AF2 models of their
+        # homologs: this stage indexes domtbl coordinates into the structure, so
+        # the structure has to BE the protein the domtbl describes. See rule
+        # esmfold_hamp_parts in rules/alphafold.smk.
+        af2_manifest="results/esmfold_parts/esm_manifest.tsv",
+        domtbl="results/domains/hk_reps_domtbl.txt"
     output:
         "results/rfdiffusion/candidates_for_design.tsv"
     params:
@@ -30,47 +38,74 @@ rule prepare_rfdiffusion_inputs:
         python {SCRIPTS}/prepare_rfdiffusion.py \
             --candidates {input.candidates} \
             --af2_manifest {input.af2_manifest} \
-            --domtbl results/domains/hk_reps_domtbl.txt \
+            --domtbl {input.domtbl} \
             --outdir results/rfdiffusion \
             --n_candidates {params.n_candidates}
         """
 
 
-rule run_rfdiffusion:
-    """Run RFDiffusion partial diffusion for chimera linker design.
+# Which backend designs the junction linker.
+#
+# "remodel" uses RosettaRemodel via PyRosetta: CPU-only, no model weights, and
+# it states the heptad-register constraint in a blueprint instead of sampling
+# lengths and filtering six sevenths of them away. "rfdiffusion" keeps the
+# diffusion path, which needs a GPU and a weights download.
+#
+# NEITHER is provisioned by --use-conda, and this is the one stage in the
+# workflow that cannot be: PyRosetta is not on a public conda channel (it needs
+# a licensed channel and credentials), and RFDiffusion is a git checkout plus
+# weights. Both read results/rfdiffusion/candidates_for_design.tsv, so the
+# upstream structural branch is shared and the choice is only about how the
+# linker is built. See the README on what you have to install yourself.
+LINKER_DESIGN_BACKEND = config.get("linker_design_backend", "remodel")
 
-    Partial diffusion mode: fixes flanking structured domains (sensor + kinase core),
-    diffuses only the inter-domain linker region. This is the correct mode for
-    linker redesign when the domain structures are known from AF2.
 
-    Key parameters:
-      partial_T: noise level for partial diffusion. Lower = more conservative
-                 redesign, closer to the original linker geometry. Start at 0.15.
-      n_designs: designs per candidate; 10 gives reasonable diversity for
-                 phase-compatible sampling while keeping compute tractable.
+rule design_linkers:
+    """Junction linker design, backend selected by config. WORK IN PROGRESS.
 
-    IMPORTANT — requires installation:
-      git clone https://github.com/RosettaCommons/RFdiffusion
-      cd RFdiffusion && pip install -e .
-      Download weights to RFdiffusion/models/
-    Set rfdiffusion_path in config/config.yaml.
+    This stage is incomplete and is off by default. The Remodel backend builds
+    its design matrix and blueprints correctly and --dry-run is informative, but
+    the heptad-insertion path (lengths above the natural linker length) does not
+    yet produce usable models. Do not read a design out of it as a result.
 
-    GPU strongly recommended. Apple MPS supported with recent PyTorch nightly.
+    Dispatches rather than hardcoding a backend, so the choice is a config edit
+    and the two can be compared on the same candidates.
     """
     input:
         "results/rfdiffusion/candidates_for_design.tsv"
     output:
-        directory("results/rfdiffusion/designs/")
+        directory("results/linker_design/designs/")
     params:
+        backend=LINKER_DESIGN_BACKEND,
+        n_designs=config.get("linker_n_designs", 5),
+        heptads=config.get("linker_heptads", 1),
+        max_gap=config.get("linker_max_gap", 40),
+        # PyRosetta and RFDiffusion both live outside this workflow's conda
+        # envs, so these rules shell out to a named env / a checkout path.
+        pyrosetta_env=config.get("pyrosetta_env", "pyrosetta_env"),
         rfdiffusion=config.get("rfdiffusion_path", "~/RFdiffusion"),
-        n_designs=config.get("rfdiffusion_n_designs", 10),
         partial_T=config.get("rfdiffusion_partial_T", 0.15)
     shell:
         """
-        python {SCRIPTS}/run_rfdiffusion.py \
-            --candidates {input} \
-            --rfdiffusion_path {params.rfdiffusion} \
-            --n_designs {params.n_designs} \
-            --partial_T {params.partial_T} \
-            --outdir results/rfdiffusion/designs
+        mkdir -p {output}
+        if [ "{params.backend}" = "remodel" ]; then
+            conda run -n {params.pyrosetta_env} python \
+                {SCRIPTS}/remodel_linker_design.py \
+                --candidates {input} \
+                --outdir     {output} \
+                --n-designs  {params.n_designs} \
+                --heptads    {params.heptads} \
+                --max-gap    {params.max_gap}
+        elif [ "{params.backend}" = "rfdiffusion" ]; then
+            python {SCRIPTS}/run_rfdiffusion.py \
+                --candidates {input} \
+                --rfdiffusion_path {params.rfdiffusion} \
+                --n_designs {params.n_designs} \
+                --partial_T {params.partial_T} \
+                --outdir {output}
+        else
+            echo "Unknown linker_design_backend: {params.backend}" >&2
+            echo "Expected 'remodel' or 'rfdiffusion'." >&2
+            exit 1
+        fi
         """

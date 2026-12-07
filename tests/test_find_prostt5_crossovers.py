@@ -17,7 +17,8 @@ from find_prostt5_crossovers import (load_sequences,  # noqa: E402
                                      score_crossover_points, shuffled_baseline,
                                      three_di_match)
 
-SCRIPT = Path(__file__).resolve().parent / "find_prostt5_crossovers.py"
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "workflow" / "scripts"
+SCRIPT = SCRIPTS_DIR / "find_prostt5_crossovers.py"
 
 
 def test_match_is_binary():
@@ -83,7 +84,7 @@ def test_wrong_input_table_is_refused_not_reported_as_empty():
     import subprocess
     import tempfile
 
-    script = Path(__file__).with_name("find_prostt5_crossovers.py")
+    script = SCRIPT
     with tempfile.TemporaryDirectory() as tmp:
         wrong = Path(tmp) / "chimera_candidates.tsv"
         wrong.write_text("protein_id\tchimera_type\nWP_1\tRR_DBD_swap\n")
@@ -105,7 +106,7 @@ def test_no_mod_7_phase_term_survives():
     rather than by text search — the docstring explains the removal and so
     contains the expression."""
     import ast
-    src = Path(__file__).with_name("find_prostt5_crossovers.py").read_text()
+    src = SCRIPT.read_text()
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
             right = node.right

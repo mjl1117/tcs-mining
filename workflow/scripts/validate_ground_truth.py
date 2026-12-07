@@ -251,7 +251,7 @@ def check_phase_coherence(
             "message": (
                 f"{len(no_phase)} working-system candidates have no phase data "
                 f"(both linker_phase_compatible and linker_validation_required are null). "
-                f"Examples: {examples}. Check that hmmsearch_hk_reps_domtbl ran."
+                f"Examples: {examples}. Check that reps_domtbl ran for hk."
             ),
             "n_pass": len(working_cands) - len(no_phase),
             "n_fail": len(no_phase),

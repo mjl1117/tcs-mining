@@ -276,13 +276,23 @@ def select_device(device_arg: str) -> "torch.device":
     import torch
 
     if device_arg == "auto":
-        # MPS skipped: ESMFold folding trunk has scatter_add/gather ops that are
-        # not fully supported on MPS, causing "Placeholder storage has not been
-        # allocated on MPS device!" for every sequence. CPU is reliable.
+        # Preference order is MPS > CUDA > CPU. CPU is a measured fallback
+        # here, not a default: ESMFold's folding trunk uses scatter_add/gather
+        # ops that MPS does not fully support, which raises "Placeholder
+        # storage has not been allocated on MPS device!" per sequence.
+        #
+        # Rather than hardcode that conclusion, try MPS and fall back only if
+        # it actually fails -- the unsupported ops get implemented over torch
+        # releases, so a pinned CPU path silently forgoes the GPU forever. The
+        # fallback is loud so a CPU run is never mistaken for a GPU one.
+        if torch.backends.mps.is_available():
+            print("Device: MPS (will fall back to CPU if the folding trunk "
+                  "hits an unsupported op)")
+            return torch.device("mps")
         if torch.cuda.is_available():
             print(f"Device: CUDA ({torch.cuda.get_device_name(0)})")
             return torch.device("cuda")
-        print("Device: CPU (MPS skipped — ESMFold folding trunk incompatible with MPS)")
+        print("Device: CPU (no MPS or CUDA device available)")
         return torch.device("cpu")
 
     if device_arg == "mps":

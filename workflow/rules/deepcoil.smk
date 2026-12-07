@@ -1,25 +1,8 @@
-rule hmmsearch_hk_reps_domtbl:
-    """HMMER domain boundary search on HK cluster representatives.
-
-    Uses --domtblout (per-domain hits with sequence coordinates) rather than
-    --tblout (per-sequence). This provides ali_from / ali_to per domain instance,
-    required for:
-      1. HAMP domain boundary extraction → linker phase analysis in chimera scoring
-      2. Sensor domain end estimation → RFDiffusion contig specification
-      3. HAMP linker window extraction → heptad register analysis
-
-    Only runs on the cluster representative subset (~3K sequences), not all genomes.
-    """
-    input:
-        faa="results/representatives/hk_reps.faa",
-        hmm=PFAM_DB
-    output:
-        "results/domains/hk_reps_domtbl.txt"
-    threads: 8
-    conda:
-        "../envs/hmmer.yaml"
-    shell:
-        "hmmsearch --domtblout {output} --cpu {threads} {input.hmm} {input.faa} > /dev/null"
+# rule hmmsearch_hk_reps_domtbl moved to rules/domains.smk and generalised over
+# {type}. It belongs with the other domain searches rather than here: the
+# phylogeny stage now excises each family's catalytic core from a domtbl, so a
+# core target depends on it and it is no longer specific to the HAMP/DeepCoil
+# branch. It also needed an RR arm, which a HK-only rule could not give.
 
 
 rule extract_hamp_linkers:
