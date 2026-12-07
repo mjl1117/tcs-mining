@@ -1,0 +1,6 @@
+# MAFFT — multiple sequence alignment of cluster representatives, per family.
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - mafft >=7.520

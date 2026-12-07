@@ -1,0 +1,47 @@
+# ─── Snakemake runtime state ─────────────────────────────────────────────────
+# Provenance metadata, run logs, provisioned conda envs, incomplete-output
+# markers. Rebuilt by running the workflow and specific to one machine, as in
+# the official snakemake workflow template.
+.snakemake/
+logs/
+
+# ─── Results ──────────────────────────────────────────────────────────────────
+# Everything the workflow computes. Reproduced by running it; a few GB on a
+# full run. The hand-off tables under results/tcschimera/ are included in this:
+# they are outputs, and committing one would make it ambiguous whether a parts
+# table in the tree came from this workflow or was edited by hand.
+results/
+
+# ─── Downloaded reference data ────────────────────────────────────────────────
+# ~5.8 GB on a full run: RefSeq genomes, the Pfam-A profile library, UniProt
+# Swiss-Prot, and NCBI's assembly summary. Every one of these has a rule that
+# fetches it, so they are inputs to reproduce rather than source to version.
+data/genomes/
+data/pfam/
+data/databases/
+data/metadata/
+data/eggnog_db/
+
+# The small hand-curated reference tables under data/reference/ ARE tracked —
+# they are source, not downloads. These two are not: promoter_sequences/ is
+# fetched from NCBI Entrez, and the blacklist is a record of one machine's
+# failed transfers.
+data/reference/promoter_sequences/
+data/reference/ftp_blacklist.txt
+
+# ─── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# ─── Editors and OS ───────────────────────────────────────────────────────────
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

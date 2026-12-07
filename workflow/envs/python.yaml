@@ -1,0 +1,15 @@
+# The environment every analysis script in workflow/scripts/ runs in.
+# Deliberately small: pandas for the tables, biopython for FASTA and
+# translation, requests for the NCBI and UniProt REST calls. Nothing here needs
+# a GPU or a model download.
+#
+# Python is pinned below 3.14 because pandas 3 changed enough string/NA
+# behaviour that the table-joining scripts have not been re-verified against it.
+channels:
+  - conda-forge
+dependencies:
+  - python >=3.11,<3.13
+  - pandas >=2.0,<3
+  - numpy >=1.24
+  - biopython >=1.81
+  - requests >=2.31

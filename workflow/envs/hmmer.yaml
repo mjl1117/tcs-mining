@@ -1,0 +1,9 @@
+# HMMER 3.4 — profile HMM search (hmmsearch) and profile extraction
+# (hmmfetch / hmmpress). 3.4 is pinned because the domtblout column layout the
+# HAMP-coordinate readers depend on is a format contract, and because the
+# measured per-proteome timings in rules/domains.smk were taken on 3.4.
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - hmmer =3.4

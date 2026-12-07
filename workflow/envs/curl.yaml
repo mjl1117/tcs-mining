@@ -1,0 +1,7 @@
+# curl, for the RefSeq genome downloads. Almost every system has curl already,
+# but declaring it keeps `--use-conda` self-contained rather than
+# self-contained-except-one-thing.
+channels:
+  - conda-forge
+dependencies:
+  - curl >=8

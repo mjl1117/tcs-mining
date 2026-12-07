@@ -1,0 +1,7 @@
+# DIAMOND — fast protein alignment, used for Swiss-Prot annotation of cluster
+# representatives and for the model-organism analog search.
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - diamond >=2.1.9

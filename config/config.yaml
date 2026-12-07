@@ -1,0 +1,111 @@
+# tcs-mining configuration.
+#
+# Every path here is relative to the directory you run snakemake in. Nothing in
+# this repository is anchored to one machine.
+
+# ─── Genome set ───────────────────────────────────────────────────────────────
+# A text file of NCBI assembly full ids, one per line, '#' comments allowed.
+# The FTP location of each is derived from the id, so no metadata download is
+# needed to fetch a genome.
+#
+#   config/genomes_demo.txt         8 reference organisms — minutes, start here
+#   config/genomes_curated_200.txt  the 200-genome set behind the numbers in
+#                                   the README; hours, and ~1.6 GB of genomes
+#
+# Your own file works the same way. Get full ids from the RefSeq directory
+# listing or from assembly_summary.txt's accession + asm_name columns joined by
+# an underscore: GCF_000005845.2 + ASM584v2 -> GCF_000005845.2_ASM584v2.
+genomes: config/genomes_demo.txt
+
+# ─── Profile database ─────────────────────────────────────────────────────────
+# subset: the 15 TCS families this workflow reads, extracted from a full Pfam-A
+#         release with hmmfetch. Minutes per proteome.
+# full:   all of Pfam-A, 53,275 profiles. ~90 min per proteome, and the only
+#         reason to use it is if you intend to read domains this workflow does
+#         not. See workflow/rules/pfam.smk for the measurement.
+#
+# The two write different files, on purpose: a .tbl from a subset run holds hits
+# for 15 families and a .tbl from a full run holds hits for all of Pfam, so they
+# are not interchangeable and must not be mixed.
+pfam_mode: subset
+pfam_full: data/pfam/Pfam-A.hmm
+pfam_subset: data/pfam/pfam_tcs_subset.hmm
+pfam_release: current_release        # pin to e.g. Pfam37.0 for a reproducible run
+
+# ─── Optional stages ──────────────────────────────────────────────────────────
+# `rule all` builds the core pipeline — genomes in, chimera candidates and a
+# tcschimera parts table out — with nothing but what `--use-conda` provisions.
+# Each stage below needs something extra, named, and is off until you say so.
+stages:
+  audit:             false   # needs assembly_summary.txt (~250 MB) for taxonomy
+  alphafold:         false   # downloads AF2 structures from EBI (network)
+  structure_screen:  false   # UniProt + EBI, then ESMFold (torch, GPU wanted)
+  crossover_scoring: false   # downloads ProstT5 (~11 GB) from HuggingFace
+  validation:        false   # checks results against well_characterized_tcs.tsv
+  figures:           false   # matplotlib/seaborn/umap figure stack
+  rfdiffusion:       false   # needs a local RFDiffusion checkout + weights
+  af3_screening:     false   # prepares AF3 JSONs; scoring needs AF3 itself
+
+# ─── tcschimera hand-off ──────────────────────────────────────────────────────
+# See workflow/rules/handoff.smk.
+handoff_top_pairs: 25          # HK sensor-swap pairs to carry over
+handoff_top_dbd_donors: 12     # DBD donor regulators to list in the run config
+# Shortest regulator allowed to donate a DNA-binding domain. A regulator has to
+# hold a ~120 aa receiver AND a DBD, and the DBD-swap crossover columns sit as
+# far in as residue 159. The family call comes from a Swiss-Prot best hit, which
+# annotates a single-domain receiver as readily as a two-domain regulator, so
+# without this gate tcschimera maps the column into an alignment gap and drops
+# the design without an error.
+handoff_min_rr_length: 180
+handoff_cross_family_donors: false
+# handoff_chassis: path/to/chassis.json   # fills in output_promoter
+
+# ─── Genome set curation (optional helper, not part of rule all) ─────────────
+# workflow/scripts/curate_genome_set.py caps genomes per genus before you
+# commit to a set. 83% of an earlier 1,475-genome set came from 3 genera, which
+# inflated cluster sizes and phase-coherence scores by pseudo-replication.
+max_per_genus: 5
+
+# ─── AlphaFold2 download ──────────────────────────────────────────────────────
+alphafold_max_structures: 150
+alphafold_version: 4
+
+# ─── HAMP linker window (heptad register analysis) ───────────────────────────
+deepcoil_upstream_residues: 30
+deepcoil_downstream_residues: 50
+
+# ─── NCBI Entrez ──────────────────────────────────────────────────────────────
+# NCBI's usage policy requires a contact address for Entrez calls. Set this
+# before running the promoter or annotation stages; they are off by default so
+# the placeholder is never sent anywhere.
+ncbi_email: "your@email.here"
+entrez_email: "your@email.here"
+promoter_upstream_bp: 300
+
+# ─── ProstT5 crossover scoring ────────────────────────────────────────────────
+# auto picks MPS, then CUDA, then CPU. Do not pin this to cpu: ProstT5 is a
+# 2.8 B-parameter T5-XL and CPU inference is ~20x slower.
+prostt5_device: "auto"
+crossover_top_n: 5
+crossover_half_window: 20
+
+# ─── ESMFold ──────────────────────────────────────────────────────────────────
+esmfold_device: "auto"
+esmfold_max_length: 800
+
+# ─── Structural screen thresholds ─────────────────────────────────────────────
+chimera_screen_top_n: 50
+chimera_screen_motif_min: 5
+chimera_screen_plddt_min: 70
+analog_min_pident: 25
+
+# ─── AlphaFold3 DBD-promoter screening ───────────────────────────────────────
+af3_top_n: 10
+af3_run_local: false
+af3_dir: "~/alphafold3"
+
+# ─── RFDiffusion linker design ────────────────────────────────────────────────
+rfdiffusion_path: "~/RFdiffusion"
+rfdiffusion_n_candidates: 10
+rfdiffusion_n_designs: 10
+rfdiffusion_partial_T: 0.15

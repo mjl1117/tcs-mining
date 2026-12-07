@@ -1,0 +1,32 @@
+# Demo genome set — six complete reference genomes, ~19,000 proteins in total.
+#
+# The point of this file is that a stranger can clone the repository and get a
+# complete result, hand-off table included, in minutes instead of hours. It is
+# not a survey: six genomes is far too few to say anything about how conserved a
+# HAMP junction is across bacteria, and the cluster sizes and phase-coherence
+# numbers that come out of a run this small are not comparable with the ones in
+# the README. Use config/genomes_curated_200.txt for that.
+#
+# Chosen so the pipeline has something real to find:
+#   * E. coli K-12 carries NarX/NarL, PhoR/PhoB and EnvZ/OmpR — the systems in
+#     data/reference/well_characterized_tcs.tsv, so the validation stage and the
+#     chassis selection in the hand-off have characterized regulators to land on.
+#   * B. subtilis 168 is the Gram-positive counterpart and the organism behind
+#     the published DBD-swap scan the crossover columns come from.
+#   * Synechocystis and Caulobacter are TCS-dense relative to their size and
+#     sit far enough from the other four to give the clustering real divergence
+#     to work with rather than near-duplicates.
+#   * T. maritima is small and fast, and its kinases are the structural
+#     reference set for HAMP.
+#   * S. aureus MRSA252 adds a second Gram-positive at modest size.
+#
+# Format: one NCBI assembly full id per line — accession and assembly name
+# joined by an underscore, as NCBI's own directory names give them. The FTP
+# location is derived from the id; no metadata download is involved.
+
+GCF_000005845.2_ASM584v2       # Escherichia coli K-12 MG1655        4,300 proteins
+GCF_000009045.1_ASM904v1       # Bacillus subtilis 168               4,237 proteins
+GCF_000009725.1_ASM972v1       # Synechocystis sp. PCC 6803          3,576 proteins
+GCF_000022005.1_ASM2200v1      # Caulobacter vibrioides NA1000       3,885 proteins
+GCF_000011505.1_ASM1150v1      # Staphylococcus aureus MRSA252       2,672 proteins
+GCF_000008545.1_ASM854v1       # Thermotoga maritima MSB8            1,846 proteins

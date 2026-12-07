@@ -1,0 +1,6 @@
+# MMseqs2 — sequence clustering and all-vs-all homology search.
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - mmseqs2 >=15.6f452

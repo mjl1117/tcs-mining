@@ -1,0 +1,229 @@
+"""tcs-mining — mine bacterial genomes for two-component systems and rank chimeras.
+
+Run from anywhere; nothing here is anchored to one machine. Script paths resolve
+against this file's own directory, and every data path is relative to the working
+directory, which is wherever you invoke snakemake (or whatever you pass to
+``--directory``).
+
+    snakemake --use-conda -j 8
+
+The genome set is an input file, not a list in this file: see ``config/config.yaml``
+and ``genomes`` below.
+"""
+import os
+import sys
+from pathlib import Path
+
+configfile: "config/config.yaml"
+
+# Scripts live beside this file, so the workflow does not care what the working
+# directory is. ``workflow.basedir`` is this Snakefile's directory.
+SCRIPTS = Path(workflow.basedir) / "scripts"
+ENVS = Path(workflow.basedir) / "envs"
+
+
+# ---------------------------------------------------------------- genome set
+# The genome set used to be curated in this file: a FTP_LOOKUP dict built by
+# parsing NCBI's 250 MB assembly_summary.txt at parse time, intersected with a
+# hard-coded list and with whatever happened to be sitting in data/genomes/.
+# Three things were wrong with that for anyone but its author.
+#
+# First, the parse-time read of assembly_summary.txt meant no target in the
+# workflow could even be *listed* without a 250 MB download. Second, the
+# intersection with data/genomes/ meant the workflow only ever processed genomes
+# that were already on disk, so a fresh checkout resolved to an empty genome set
+# and every per-genome target quietly became a no-op instead of downloading
+# anything. Third, the list itself was in the code.
+#
+# All three go away by deriving the FTP path arithmetically from the assembly's
+# full id. RefSeq lays out ftp.ncbi.nlm.nih.gov/genomes/all/ by splitting the
+# nine digits of the accession into three groups of three, so
+# GCF_000005845.2_ASM584v2 is at .../all/GCF/000/005/845/GCF_000005845.2_ASM584v2.
+# Checked against assembly_summary.txt for the 200-genome curated set: the
+# derived path matched the recorded ftp_path for all 199 of them that the summary
+# still lists, exactly. So the summary is not needed to find a genome, only to
+# describe one — which is why the audit rule, and nothing else, declares it.
+NCBI_ALL = "https://ftp.ncbi.nlm.nih.gov/genomes/all"
+
+
+def ftp_path_for(full_id: str) -> str:
+    """``GCF_000005845.2_ASM584v2`` -> its RefSeq FTP directory URL."""
+    parts = full_id.split("_")
+    if len(parts) < 3 or parts[0] not in ("GCF", "GCA"):
+        raise WorkflowError(
+            f"{full_id!r} is not an assembly full id. Expected "
+            "<GCF|GCA>_<9 digits>.<version>_<asm_name>, e.g. "
+            "GCF_000005845.2_ASM584v2 — accession and assembly name joined by an "
+            "underscore, as NCBI's directory names and assembly_summary.txt's "
+            "asm_name column give them."
+        )
+    digits = parts[1].split(".")[0]
+    if len(digits) != 9 or not digits.isdigit():
+        raise WorkflowError(
+            f"{full_id!r}: expected 9 digits after {parts[0]}_, got {digits!r}")
+    return (f"{NCBI_ALL}/{parts[0]}/{digits[0:3]}/{digits[3:6]}/{digits[6:9]}/"
+            f"{full_id}")
+
+
+def read_genome_list(path: str) -> list[str]:
+    """One assembly full id per line; ``#`` comments and blanks ignored."""
+    p = Path(path)
+    if not p.exists():
+        raise WorkflowError(
+            f"genome list {path!r} not found. config.yaml's `genomes` key names the "
+            "file that defines which assemblies to mine — one full id per line. "
+            "This repository ships config/genomes_demo.txt (a handful of reference "
+            "organisms, minutes to run) and config/genomes_curated_200.txt (the "
+            "200-genome set behind the published numbers). Point `genomes` at one of "
+            "those or at your own file."
+        )
+    ids, seen = [], set()
+    for lineno, raw in enumerate(p.read_text().splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line in seen:
+            sys.stderr.write(f"[tcs-mining] {path}:{lineno}: duplicate {line}, "
+                             "ignoring the repeat\n")
+            continue
+        ftp_path_for(line)      # fail here, naming the line, not mid-DAG
+        seen.add(line)
+        ids.append(line)
+    if not ids:
+        raise WorkflowError(f"genome list {path!r} has no assembly ids in it")
+    return ids
+
+
+genomes = read_genome_list(config["genomes"])
+FTP_LOOKUP = {g: ftp_path_for(g) for g in genomes}
+sys.stderr.write(f"[tcs-mining] {len(genomes)} genomes from {config['genomes']}\n")
+
+
+# ------------------------------------------------------------ profile database
+# Which HMM library the domain search runs against. The full Pfam-A release is
+# 53,275 profiles and ~3.4 GB; the workflow's downstream code reads 14
+# accessions out of it, so the subset is the default and the full library is one
+# config key away. See rules/domains.smk for the measured cost of each.
+PFAM_MODE = config.get("pfam_mode", "subset")
+if PFAM_MODE not in ("subset", "full"):
+    raise WorkflowError(
+        f"pfam_mode: {PFAM_MODE!r} — expected 'subset' (the 14 TCS accessions, "
+        "minutes per proteome) or 'full' (all of Pfam-A, ~90 min per proteome)")
+PFAM_FULL = config.get("pfam_full", "data/pfam/Pfam-A.hmm")
+PFAM_SUBSET = config.get("pfam_subset", "data/pfam/pfam_tcs_subset.hmm")
+PFAM_DB = PFAM_SUBSET if PFAM_MODE == "subset" else PFAM_FULL
+
+
+# -------------------------------------------------------------------- includes
+include: "rules/pfam.smk"                   # 14-accession Pfam subset
+include: "rules/genomes.smk"                # RefSeq download
+include: "rules/domains.smk"                # Pfam HMM search
+include: "rules/extract_hk_rr.smk"          # HK/RR extraction + classification CSV
+include: "rules/merge_tcs_sequences.smk"    # aggregates all sequences
+include: "rules/split_sequences.smk"        # splits merged FAA into HK / RR
+include: "rules/clustering.smk"             # MMseqs2 clustering (HK and RR apart)
+include: "rules/representatives.smk"        # one sequence per cluster
+include: "rules/operons.smk"                # operon / gene-pair detection
+include: "rules/promoters.smk"              # characterized output promoters
+include: "rules/phylogeny.smk"              # MAFFT + FastTree, one tree per family
+include: "rules/homology.smk"               # all-vs-all MMseqs2
+include: "rules/chimera.smk"                # DIAMOND annotation + chimera scoring
+include: "rules/handoff.smk"                # tcschimera parts table  <-- the hand-off
+include: "rules/audit.smk"                  # species diversity audit
+include: "rules/alphafold.smk"              # AlphaFold2 structure download (EBI)
+include: "rules/deepcoil.smk"               # HAMP linkers + heptad register
+include: "rules/rfdiffusion.smk"            # RFDiffusion linker design
+include: "rules/validation.smk"             # checks against well_characterized_tcs.tsv
+include: "rules/visualize.smk"              # result figures
+include: "rules/crossover.smk"              # ProstT5 crossover scoring
+include: "rules/af3_screening.smk"          # AF3 DBD-promoter screening
+
+
+# ------------------------------------------------------------------- targets
+# `rule all` used to hard-code every target including several that need software
+# this workflow cannot provision (RFDiffusion, AlphaFold3) or a 250 MB metadata
+# download, so a first run failed on a stage nobody asked for. The core set is
+# what `--use-conda` can actually build; everything heavier is opt-in per stage.
+CORE_TARGETS = [
+    # per-genome operon (adjacent HK/RR gene pair) tables
+    *expand("results/operons/{genome}.tsv", genome=genomes),
+
+    # type-separated cluster assignments
+    "results/clusters/hk_clusters/clusters.tsv",
+    "results/clusters/rr_clusters/clusters.tsv",
+
+    # phylogeny — one tree per protein family, NOT a joint tree. HK and RR share
+    # no alignable core, so a merged alignment is ~99% gaps and the tree built
+    # from it says nothing. See rules/phylogeny.smk.
+    "results/phylogeny/hk_tree.treefile",
+    "results/phylogeny/rr_tree.treefile",
+
+    # all-vs-all homology, within and across types
+    "results/homology/hk_homology.m8",
+    "results/homology/rr_homology.m8",
+    "results/homology/hk_vs_rr_homology.m8",
+
+    # chimera engineering candidates
+    "results/chimera_targets/chimera_candidates.tsv",
+    "results/chimera_targets/hamp_swap_candidates.tsv",
+
+    # HAMP heptad register analysis
+    "results/deepcoil/hamp_register_predictions.tsv",
+
+    # the hand-off: a tcschimera-format parts table plus the run config that
+    # makes it usable. This is the end of the line for this repository —
+    # tcschimera turns these into constructs and primers.
+    "results/tcschimera/parts.tsv",
+    "results/tcschimera/tcschimera_config.yaml",
+]
+
+#: optional stages -> the target that builds each. Switch on in config.yaml.
+OPTIONAL_TARGETS = {
+    # needs assembly_summary.txt (~250 MB) for taxonomy
+    "audit": ["results/diversity_audit/diversity_audit_summary.txt"],
+    # needs network access to EBI, and UniProt accessions for the candidates
+    "alphafold": ["results/alphafold/af2_manifest.tsv",
+                  "results/deepcoil/af2_plddt_analysis.tsv"],
+    # needs network access to UniProt + EBI; ESMFold needs torch and a GPU
+    "structure_screen": ["results/chimera_screen/hamp_chimera_screen.tsv"],
+    # downloads ProstT5 (~11 GB) from HuggingFace on first use
+    "crossover_scoring": ["results/crossover/prostt5_crossover_scores.tsv"],
+    # needs a local RFDiffusion checkout
+    "rfdiffusion": ["results/rfdiffusion/candidates_for_design.tsv"],
+    # prepares AF3 input JSONs; scoring needs a local AlphaFold3 or the web server
+    "af3_screening": ["results/af3_screening/af3_dbd_promoter_scores.tsv"],
+    "validation": ["results/validation/validation_summary.txt"],
+    # chimera_candidates_heatmap.png is deliberately not here: it reads the AF2
+    # pLDDT table, so it needs the alphafold stage as well
+    "figures": ["results/visualization/hk_phylogeny.png",
+                "results/visualization/rr_phylogeny.png",
+                "results/visualization/tcs_umap.png",
+                "results/visualization/phase_coherence_heatmap.png"],
+}
+
+_unknown = set(config.get("stages", {})) - set(OPTIONAL_TARGETS)
+if _unknown:
+    raise WorkflowError(
+        f"config.yaml stages: unknown stage(s) {sorted(_unknown)}. "
+        f"Known: {sorted(OPTIONAL_TARGETS)}")
+
+
+def all_targets(_):
+    out = list(CORE_TARGETS)
+    for stage, targets in OPTIONAL_TARGETS.items():
+        if config.get("stages", {}).get(stage, False):
+            out += targets
+    return out
+
+
+rule all:
+    input:
+        all_targets
+
+
+rule handoff:
+    """Just the tcschimera hand-off and what it needs. `snakemake handoff`."""
+    input:
+        "results/tcschimera/parts.tsv",
+        "results/tcschimera/tcschimera_config.yaml",
+        "results/tcschimera/promoter_recommendations.tsv",

@@ -1,0 +1,9 @@
+# FastTree — approximate maximum-likelihood phylogeny.
+# The double-precision build matters here: single-precision FastTree loses
+# branch-length resolution on alignments of a few thousand sequences, which is
+# the size of these per-family representative sets.
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - fasttree >=2.1.11

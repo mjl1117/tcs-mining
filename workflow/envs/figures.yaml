@@ -1,0 +1,14 @@
+# Result figures only. Separate from python.yaml so a headless run that wants
+# tables does not have to solve for a plotting stack.
+channels:
+  - conda-forge
+dependencies:
+  - python >=3.11,<3.13
+  - pandas >=2.0,<3
+  - numpy >=1.24
+  - biopython >=1.81
+  - matplotlib-base >=3.7
+  - seaborn >=0.13
+  - networkx >=3.1
+  - scipy >=1.11
+  - umap-learn >=0.5

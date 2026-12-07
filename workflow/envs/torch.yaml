@@ -1,0 +1,19 @@
+# ProstT5 crossover scoring and ESMFold folding. Heavy, and opt-in: both stages
+# sit behind a `stages:` flag in config.yaml.
+#
+# This file does NOT pin a CUDA build. conda-forge's pytorch resolves to the
+# accelerated build for the platform it is solved on, which on Apple Silicon
+# means MPS. Both scripts take --device and default to "auto", which prefers
+# MPS, then CUDA, then CPU; leave it on "auto" rather than pinning a device,
+# because ProstT5 is a 2.8 B-parameter T5-XL and CPU inference is ~20x slower.
+channels:
+  - conda-forge
+dependencies:
+  - python >=3.11,<3.13
+  - pandas >=2.0,<3
+  - numpy >=1.24
+  - biopython >=1.81
+  - pytorch >=2.2
+  - transformers >=4.40
+  - sentencepiece >=0.2
+  - requests >=2.31
