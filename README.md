@@ -97,10 +97,11 @@ working `python` with pandas and biopython. The rules call `python`, not
 `python3`; if yours is a `pyenv` shim pointing at nothing, every analysis rule
 fails with a bare exit 1.
 
-Two stages cannot be provisioned and are off by default, because the software is
-not on a public conda channel: **linker design** (the Remodel backend needs
-PyRosetta, which needs a licensed channel; the RFDiffusion backend needs a local
-checkout plus weights) and **AF3 screening** (a local AlphaFold3 installation).
+Two stages cannot be provisioned and are off by default for that reason alone —
+the software is not on a public conda channel, not that the stage is unfinished:
+**linker design** (the Remodel backend needs PyRosetta, which needs a licensed
+channel; the RFDiffusion backend needs a local checkout plus weights) and
+**AF3 screening** (a local AlphaFold3 installation).
 Name your own env in `config.yaml` as `pyrosetta_env` if you have one. Everything
 else, ESMFold and ProstT5 included, comes out of `workflow/envs/` — those two
 download model weights from HuggingFace on first use and want a GPU. See
@@ -216,10 +217,33 @@ particular; correct numbering matters more here than model quality. The AF2
 download rules remain for the RR DBD-swap branch, which indexes nothing into
 them.
 
-**Linker design is unfinished.** `stages: linker_design` is off, and should
-stay off. The design matrix and Remodel blueprints are built correctly and
-`--dry-run` is informative, but the heptad-insertion path does not yet produce
-usable models. Do not read a design out of that stage as a result.
+**A Remodel blueprint has two rules, and breaking either looks like a
+coordinate bug.** The linker-design stage builds all three length classes — one
+heptad short, unchanged, one heptad long — but getting there cost three rounds
+of checking coordinates that were already correct, because Remodel reports both
+of these as `Pose::residue(seqpos) out of range` rather than as a complaint
+about the blueprint:
+
+1. The blueprint must carry a line for **every** residue of the input pose.
+   Deletion by omission is invalid.
+2. An inserted residue (`0 x H`) must not sit next to a fixed (`.`) one; it has
+   to be interior to the rebuilt segment. Measured at +7 residues on one
+   candidate, blueprint 471 lines in every arm: inserting at the C-end against
+   the fixed residue at `hamp_start` failed, inserting at the midpoint worked,
+   and inserting at the midpoint as a loop rather than a helix also worked. The
+   secondary-structure letter is not what matters; adjacency is.
+
+Related, and the reason the "unchanged length" design was failing at all: the
+linker is the residues **strictly between** the anchors, `hamp_start -
+sensor_end - 1`. With the off-by-one, a design that should have reused every
+existing position instead had to insert one, and that insertion landed against a
+fixed residue. `tests/test_domtbl_offsets.py` pins the arithmetic.
+
+The stage is off by default because neither backend can be provisioned, not
+because it does not work. Scores from a `quick_and_dirty` run are not
+comparable across length classes — seven residues built de novo without real
+relaxation score worse by construction — so size the backbone energies from a
+full-sampling run, not from a smoke test.
 
 **Three stages used to exit 0 while producing nothing. Assume there is a
 fourth.** Each was silent, plausible and uniformly wrong: a pinned AlphaFold DB

@@ -44,7 +44,7 @@ stages:
   validation:        false   # checks results against well_characterized_tcs.tsv
   figures:           false   # matplotlib/seaborn/umap figure stack
   junction_design:   false   # ESMFold of the mined proteins, then design inputs
-  linker_design:     false   # WORK IN PROGRESS — see below; needs PyRosetta
+  linker_design:     false   # needs PyRosetta or RFDiffusion; see below
   af3_screening:     false   # prepares AF3 JSONs; scoring needs AF3 itself
 
 # ─── tcschimera hand-off ──────────────────────────────────────────────────────
@@ -137,10 +137,6 @@ af3_dir: "~/alphafold3"
 esmfold_parts_n: 10
 
 # ─── Junction linker design ──────────────────────────────────────────────────
-# WORK IN PROGRESS. The design matrix and blueprints are built correctly and
-# --dry-run is informative, but the heptad-insertion path does not yet produce
-# usable models. Do not read a design out of this stage as a result.
-#
 # Backend: "remodel" (RosettaRemodel via PyRosetta — CPU, no weights, states
 # the heptad-register constraint in a blueprint) or "rfdiffusion" (needs a GPU
 # and a weights download). This is the one stage --use-conda cannot provision:

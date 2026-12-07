@@ -127,6 +127,49 @@ def test_prepare_rfdiffusion_junction_geometry(domtbl):
         "hamp_start - sensor_end")
 
 
+def test_linker_length_counts_residues_strictly_between_the_anchors(domtbl,
+                                                                   tmp_path):
+    """hamp_start - sensor_end - 1, because both anchors are kept fixed.
+
+    HK_A's sensor ends at 51 and HAMP starts at 171, so residues 52..170 are
+    the linker: 119 of them, not 120. The off-by-one is invisible in the table
+    and expensive downstream — the Remodel backend reads the natural length as
+    the number of positions it may REUSE, so one too many turns the
+    "unchanged length" design into one that must insert a residue, and the
+    insertion lands against a fixed residue and fails as a seqpos range error.
+    """
+    manifest = tmp_path / "esm_manifest.tsv"
+    manifest.write_text(
+        "protein_id\taf2_pdb\nHK_A\t" + str(tmp_path / "HK_A.pdb") + "\n")
+    # A chain A of 611 CA atoms is all get_pdb_chain_length needs.
+    (tmp_path / "HK_A.pdb").write_text("\n".join(
+        f"ATOM  {i:5d}  CA  ALA A{i:4d}      0.000   0.000   0.000  1.00 90.00           C"
+        for i in range(1, 612)) + "\nEND\n")
+    cand = tmp_path / "hamp_swap_parts.tsv"
+    cand.write_text("protein_id\tchimera_type\tcluster_size\tn_swap_pairs\n"
+                    "HK_A\tHK_sensor_swap\t3\t9\n")
+    outdir = tmp_path / "out"
+
+    sys.argv = ["prepare_rfdiffusion.py",
+                "--candidates", str(cand),
+                "--af2_manifest", str(manifest),
+                "--domtbl", str(domtbl),
+                "--outdir", str(outdir),
+                "--n_candidates", "5"]
+    prepare_rfdiffusion.main()
+
+    import pandas as pd
+    out = pd.read_csv(outdir / "candidates_for_design.tsv", sep="\t")
+    row = out.set_index("protein_id").loc["HK_A"]
+
+    assert (row["sensor_end"], row["hamp_start"]) == (51, 171)
+    assert row["linker_length_original"] == 119, (
+        "the linker is residues 52..170 — 119 of them. hamp_start - sensor_end "
+        "counts one anchor as linker")
+    # The sampled range follows the same number, one heptad either side.
+    assert row["rfdiffusion_contig"] == "A1-51/112-126/A171-611"
+
+
 def test_extract_core_domains_uses_accessions_and_ali_coords(domtbl, tmp_path):
     """The HK core is the HisKA + HATPase_c residues, concatenated, in order."""
     fasta = tmp_path / "hk_reps.faa"

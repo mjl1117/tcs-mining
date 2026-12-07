@@ -61,15 +61,39 @@ LINKER_DESIGN_BACKEND = config.get("linker_design_backend", "remodel")
 
 
 rule design_linkers:
-    """Junction linker design, backend selected by config. WORK IN PROGRESS.
-
-    This stage is incomplete and is off by default. The Remodel backend builds
-    its design matrix and blueprints correctly and --dry-run is informative, but
-    the heptad-insertion path (lengths above the natural linker length) does not
-    yet produce usable models. Do not read a design out of it as a result.
+    """Junction linker design, backend selected by config.
 
     Dispatches rather than hardcoding a backend, so the choice is a config edit
-    and the two can be compared on the same candidates.
+    and the two can be compared on the same candidates. Off by default only
+    because neither backend can be provisioned (see above), not because it does
+    not work: all three length classes -- one heptad short, unchanged, one
+    heptad long -- build on a real candidate.
+
+    Two rules govern a Remodel blueprint, and breaking either one is reported as
+    a coordinate error rather than as a blueprint complaint, which is why they
+    are worth stating here as well as in the script:
+
+      1. The blueprint must carry a line for EVERY residue of the input pose.
+         Deleting a residue by leaving it out is invalid and raises
+         "Pose::residue(seqpos) out of range".
+
+      2. An inserted residue (`0 x H`) must not sit next to a fixed (`.`) one.
+         It has to be interior to the rebuilt segment. Measured on one
+         candidate at +7 residues, blueprint 471 lines in every arm:
+
+             inserts at the C-end, against the fixed residue at hamp_start  FAIL
+             inserts at the midpoint of the rebuilt linker                  ok
+             midpoint, plus one rebuilt residue on each flank               ok
+             midpoint, inserted as loop (`0 x L`) rather than helix         ok
+
+         So the secondary-structure letter is not what matters; adjacency to a
+         fixed residue is. The same seqpos range error appears either way, so
+         this reads as a bad coordinate and costs rounds of checking
+         coordinates that were already right.
+
+    write_blueprint therefore splits the reused linker positions and inserts at
+    their midpoint, widening the rebuilt segment by one residue on each side
+    when the natural linker is too short (1-2 residues) to have an interior.
     """
     input:
         "results/rfdiffusion/candidates_for_design.tsv"

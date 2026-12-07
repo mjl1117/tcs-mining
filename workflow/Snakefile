@@ -205,10 +205,9 @@ OPTIONAL_TARGETS = {
     # torch and downloads esmfold_v1 from HuggingFace on first use.
     "junction_design": ["results/esmfold_parts/esm_manifest.tsv",
                         "results/rfdiffusion/candidates_for_design.tsv"],
-    # WORK IN PROGRESS, and the one stage --use-conda cannot provision: the
-    # remodel backend needs PyRosetta (licensed channel) and the rfdiffusion
-    # backend needs a checkout plus weights. The heptad-insertion path does not
-    # produce usable models yet. See rules/rfdiffusion.smk.
+    # The one stage --use-conda cannot provision: the remodel backend needs
+    # PyRosetta (a licensed channel) and the rfdiffusion backend needs a
+    # checkout plus weights. Off by default for that reason alone.
     "linker_design": ["results/linker_design/designs/"],
     # prepares AF3 input JSONs; scoring needs a local AlphaFold3 or the web server
     "af3_screening": ["results/af3_screening/af3_dbd_promoter_scores.tsv"],

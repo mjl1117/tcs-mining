@@ -188,7 +188,18 @@ def main():
         # what the downstream phase filter (Hatstat 2025) selects on. A
         # narrower window can exclude every in-phase length and leave nothing
         # to keep.
-        gap = hamp_start - sensor_end
+        #
+        # `- 1` because the linker is the residues STRICTLY BETWEEN the two
+        # anchors, and both anchors are kept: sensor_end is the last fixed
+        # sensor residue and hamp_start the first fixed HAMP residue, so
+        # hamp_start - sensor_end counts one of them as linker. Downstream this
+        # is not cosmetic. The Remodel backend treats the natural length as the
+        # number of positions it may reuse, so one too many turns the
+        # "unchanged length" design into a design that has to INSERT a residue;
+        # the insertion then lands against a fixed residue and Remodel fails
+        # with "Pose::residue(seqpos) out of range" — a coordinate error for
+        # what is really an arithmetic one.
+        gap = hamp_start - sensor_end - 1
         linker_min = max(5, gap - 7)
         linker_max = max(linker_min, gap + 7)
         contig = f"A1-{sensor_end}/{linker_min}-{linker_max}/A{hamp_start}-{chain_len}"
@@ -200,7 +211,7 @@ def main():
             "sensor_end": sensor_end,
             "hamp_start": hamp_start,
             "chain_length": chain_len,
-            "linker_length_original": hamp_start - sensor_end,
+            "linker_length_original": gap,
             "hamp_phase": hamp_start % 7,
             "linker_phase_compatible": row.get("linker_phase_compatible", None),
             "cluster_size": row["cluster_size"],

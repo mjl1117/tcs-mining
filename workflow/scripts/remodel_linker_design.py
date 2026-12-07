@@ -91,23 +91,51 @@ def write_blueprint(path, chain_len, sensor_end, hamp_start, linker_len, seq):
     the blueprint describes the pose Remodel is actually given.
     """
     natural = list(range(sensor_end + 1, hamp_start))   # the existing linker
+
+    # Reuse as many original linker positions as the target length allows,
+    # rebuilt as helix; any shortfall is made up with `0 x H` insertions.
+    # Dropping surplus original positions is how a SHORTER linker is expressed.
+    reuse = natural[:linker_len]
+    extra = linker_len - len(reuse)
+
+    # Insertions must sit INSIDE the rebuilt segment, never against a fixed
+    # residue. Measured on one candidate (+7 residues, blueprint 471 lines):
+    #
+    #   inserts at the C-end, abutting the fixed residue at hamp_start  FAILED
+    #   inserts in the middle of the rebuilt linker                     ok
+    #   inserts in the middle, plus a rebuilt residue on each flank     ok
+    #   same as the middle case but inserted as loop rather than helix  ok
+    #
+    # The failure is Remodel's "Pose::residue(seqpos) out of range", not a
+    # complaint about the blueprint, so it reads as a coordinate bug rather
+    # than a layout rule. Hence: split the reused residues and insert at the
+    # midpoint.
+    mid = len(reuse) // 2
+
+    # With fewer than two reusable positions there is no interior to insert
+    # into, so widen the rebuilt segment by one residue on each side to supply
+    # the flanks. Without this, a candidate whose natural linker is 1-2
+    # residues long would put the insertion against a fixed residue again.
+    widen = extra > 0 and len(reuse) < 2
+    lo_fixed_end = sensor_end - 1 if widen else sensor_end
+    hi_fixed_start = hamp_start + 1 if widen else hamp_start
+
     with open(path, "w") as fh:
-        for i in range(1, sensor_end + 1):
+        for i in range(1, lo_fixed_end + 1):
             fh.write(f"{i} {seq.get(i, 'A')} .\n")   # fixed sensor side
+        if widen:
+            fh.write(f"{sensor_end} {seq.get(sensor_end, 'A')} H\n")
 
-        # Linker: reuse as many original positions as the target length allows,
-        # rebuilt as helix, and add `0 x H` lines for any net increase. Reusing
-        # positions rather than deleting them all and inserting fresh ones is
-        # what keeps the blueprint a complete description of the input pose.
-        reuse = natural[:linker_len]
-        for i in reuse:
+        for i in reuse[:mid]:
             fh.write(f"{i} {seq.get(i, 'A')} H\n")   # rebuild + design as helix
-        for _ in range(linker_len - len(reuse)):
+        for _ in range(extra):
             fh.write("0 x H\n")                      # new residue, design as helix
-        # Any original linker residue beyond the target length is dropped, which
-        # is how a shorter linker is expressed.
+        for i in reuse[mid:]:
+            fh.write(f"{i} {seq.get(i, 'A')} H\n")
 
-        for i in range(hamp_start, chain_len + 1):
+        if widen:
+            fh.write(f"{hamp_start} {seq.get(hamp_start, 'A')} H\n")
+        for i in range(hi_fixed_start, chain_len + 1):
             fh.write(f"{i} {seq.get(i, 'A')} .\n")   # fixed HAMP + kinase core
 
 
