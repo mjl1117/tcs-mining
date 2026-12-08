@@ -146,13 +146,27 @@ rule pfam_subset:
 
 
 rule pfam_download:
-    """Fetch a Pfam-A release. ~1.5 GB compressed, ~3.4 GB on disk.
+    """Fetch a Pfam-A release. 628 MB compressed, 3.4 GB on disk — measured on
+    `current_release`, which resolved all 15 of TCS_PFAM_ACCESSIONS with none
+    unresolved. A Pfam-A.hmm carries no release number in its header, so the
+    release a set of results was built against is only recorded by whatever
+    `pfam_release` was pinned to.
 
-    Not wired into any other rule's inputs on purpose: which Pfam release a set
-    of results was built against is a thing to decide deliberately, and a rule
-    that silently downloads the current release would make that decision by
-    whenever you happened to run it. `pfam_release` in config.yaml pins it.
-    Run this rule explicitly, once.
+    This runs automatically: `pfam_subset` declares PFAM_FULL as an input, so a
+    clean checkout fetches the release on the first run rather than failing with
+    a missing-input error naming a file the user has never heard of.
+
+    Which release that is, is still a deliberate choice rather than a function
+    of when you happened to run it: `pfam_release` in config.yaml pins it, and
+    defaults to `current_release`. Pin a numbered release if you need results to
+    stay comparable across runs — profile versions move between releases, and
+    `pfam_subset` resolves the unversioned accessions against whichever library
+    is on disk.
+
+    (This docstring used to claim the rule was deliberately NOT wired into any
+    other rule's inputs and had to be run by hand. It was wired in; the
+    instruction was wrong in the direction that costs a 3.4 GB download nobody
+    needed to trigger manually.)
     """
     output:
         PFAM_FULL

@@ -87,10 +87,36 @@ checkable with `tcschimera validate` whether or not either tool is installed.
 snakemake --use-conda -j 8
 ```
 
-That is the whole list. Every rule declares a conda environment
+Plus Snakemake itself (≥8) and a conda or mamba install for it to provision
+with. Every rule that invokes a tool declares a conda environment
 (`workflow/envs/`), so HMMER 3.4, MMseqs2, MAFFT, FastTree, DIAMOND and the
-Python stack are provisioned for you. The reference data — a Pfam-A release,
-UniProt Swiss-Prot, and the genomes themselves — have rules that fetch them.
+Python stack are provisioned for you; the three that declare none run nothing
+but `cat` or aggregate other rules' outputs. The reference data — a Pfam-A
+release, UniProt Swiss-Prot, and the genomes themselves — have rules that fetch
+them, and those rules are wired into the DAG, so a clean checkout pulls what it
+needs on the first run instead of stopping at a missing input.
+
+Checked from a clean `git clone` on an M-series Mac, 14 logical cores, nothing
+cached — no conda envs, no reference data, no genomes. `snakemake --use-conda
+-j 8` ran all 54 jobs to `results/tcschimera/parts.tsv` with no intervention
+(Snakemake 9.17.1). Where the 2 h 30 m went:
+
+| | |
+| --- | --- |
+| envs solved + built (485 MB), 6 genomes (41 MB), Swiss-Prot (275 MB), DIAMOND db | 68 s |
+| `pfam_download` — 628 MB compressed, 3.4 GB on disk | **2 h 27 m** |
+| everything else: Pfam subset, 6 domain scans, clustering, both trees, all-vs-all homology, chimera scoring, hand-off | 63 s |
+
+So the first run is a download, not a computation, and effectively all of it is
+one file. EBI served it at ~35 KB/s here; at a more typical rate the same run is
+well under half an hour. The `curl` in that rule hit three mid-transfer TLS
+resets and recovered from all three on its own — that is what the
+`--retry 8 --retry-all-errors` is for, and it is the reason the stage is a rule
+rather than a line in these instructions.
+
+Budget ~4.2 GB for a first run. The Pfam release is the only large item and it
+is fetched once, so a second run — or any run with `data/pfam/` already
+populated — reaches the hand-off table in about a minute.
 
 Without `--use-conda` you need those tools on `PATH` yourself, including a
 working `python` with pandas and biopython. The rules call `python`, not
@@ -118,6 +144,9 @@ genomes, ~19,000 proteins. Measured on an M-series Mac, 14 logical cores:
 17 s to cut the Pfam subset, ~90 s for the six domain scans, under a minute for
 everything downstream. 158 kinases and 190 regulators found, 149 and 114
 clusters, both trees built, 70 cognate HK/RR gene pairs, 6 HAMP swap pairs.
+It ends in 10 parts (7 kinases, 3 regulators) with HAMP coordinates for all 7
+from the Pfam domtbl, 2 DBD donors, and a `NarL_FixJ` chassis pair — every one
+of those figures reproduced exactly on the clean-clone run above.
 
 The phylogeny on that set: all 149 kinase representatives kept a HisKA +
 HATPase_c core (median 176 aa) and aligned to 428 columns, trimmed to 177 at
