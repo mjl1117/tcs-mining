@@ -173,6 +173,10 @@ def main():
     p.add_argument("--dry-run", action="store_true",
                    help="Write blueprints and report the plan without running "
                         "Rosetta. Use to check the design matrix cheaply.")
+    p.add_argument("--overwrite", action="store_true",
+                   help="Rebuild models that already exist on disk. By default "
+                        "an existing model is re-scored rather than recomputed, "
+                        "so an interrupted run resumes where it stopped.")
     args = p.parse_args()
 
     cand = pd.read_csv(args.candidates, sep="\t")
@@ -264,10 +268,43 @@ def main():
 
     sf = pyrosetta.get_fa_scorefxn()
     rows = []
+    res_path = outdir / "remodel_designs.tsv"
+
+    def flush():
+        """Rewrite the results table after every model.
+
+        A full-sampling trajectory takes ~25 min, so a 13-blueprint matrix is
+        most of a day. Writing the table only at the end meant any
+        interruption -- a stop, a crash, a laptop lid -- discarded every
+        finished model's score, even though the PDBs themselves were on disk
+        and valid. The cost of rewriting a <30-row TSV each time is nothing
+        against that.
+        """
+        pd.DataFrame(rows).to_csv(res_path, sep="\t", index=False)
+
     todo = plan[:args.limit] if args.limit else plan
     for rec in todo:
         pose_in = pyrosetta.pose_from_pdb(rec["af2_pdb"])
         for i in range(args.n_designs):
+            out = (outdir /
+                   f"{rec['protein_id']}_len{rec['design_length']}_{i}.pdb")
+            if out.exists() and out.stat().st_size > 0 and not args.overwrite:
+                # Re-score the model already on disk rather than spending
+                # another 25 min reproducing it. Remodel is stochastic, so a
+                # rerun would not give the same model anyway; scoring what is
+                # there keeps the table complete and the run resumable.
+                cached = pyrosetta.pose_from_pdb(str(out))
+                rows.append({**{k: v for k, v in rec.items()
+                                if k != "blueprint"},
+                             "trajectory": i,
+                             "model": str(out),
+                             "total_score": sf(cached),
+                             "n_residues": cached.total_residue(),
+                             "source": "cached"})
+                print(f"  {rec['protein_id']} len{rec['design_length']} "
+                      f"traj{i}: cached")
+                flush()
+                continue
             pose = pose_in.clone()
             # The blueprint option must be set BEFORE the mover is constructed:
             # RemodelMover reads remodel:blueprint in its constructor, so
@@ -283,18 +320,20 @@ def main():
                 print(f"  {rec['protein_id']} len{rec['design_length']} "
                       f"traj{i}: Remodel failed ({e})")
                 continue
-            out = (outdir /
-                   f"{rec['protein_id']}_len{rec['design_length']}_{i}.pdb")
             pose.dump_pdb(str(out))
+            score = sf(pose)
             rows.append({**{k: v for k, v in rec.items() if k != "blueprint"},
                          "trajectory": i,
                          "model": str(out),
-                         "total_score": sf(pose),
-                         "n_residues": pose.total_residue()})
+                         "total_score": score,
+                         "n_residues": pose.total_residue(),
+                         "source": "designed"})
+            print(f"  {rec['protein_id']} len{rec['design_length']} "
+                  f"traj{i}: {pose.total_residue()} res, {score:.1f} REU")
+            flush()
 
     res = pd.DataFrame(rows)
-    res_path = outdir / "remodel_designs.tsv"
-    res.to_csv(res_path, sep="\t", index=False)
+    flush()
     print(f"\nDesigns: {len(res)} models -> {res_path}")
     if not res.empty:
         print(res.groupby("design_length")["total_score"]
