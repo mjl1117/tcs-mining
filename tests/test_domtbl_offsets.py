@@ -155,7 +155,11 @@ def test_linker_length_counts_residues_strictly_between_the_anchors(domtbl,
                 "--af2_manifest", str(manifest),
                 "--domtbl", str(domtbl),
                 "--outdir", str(outdir),
-                "--n_candidates", "5"]
+                "--n_candidates", "5",
+                # This test is about the Pfam-edge geometry specifically, so it
+                # names it rather than riding on the default, which is now the
+                # junction window.
+                "--anchor", "pfam_domain"]
     prepare_rfdiffusion.main()
 
     import pandas as pd
@@ -240,3 +244,100 @@ def test_rr_core_is_the_receiver_domain(tmp_path):
     seq = "".join(l.strip() for l in out.read_text().splitlines()
                   if not l.startswith(">"))
     assert seq == "C" * 110, "the RR core is the receiver domain only"
+
+
+def test_junction_anchor_bounds_the_span_and_ignores_pfam_edges(domtbl,
+                                                                tmp_path):
+    """--anchor junction places the rebuilt segment on the crossover call.
+
+    HK_A's last Pfam domain before HAMP ends at 51 and HAMP starts at 171, so
+    the Pfam-edge geometry hands the design stage a 119-residue "linker". It is
+    not a linker: the TM helices in between match no profile in the TCS subset,
+    so they are silently inside the span, and the Remodel backend refuses
+    anything over 40 residues. Measured on the real candidate set that refused
+    5 of 10 proteins -- half the set, selected by how close each sensor domain
+    happened to sit to HAMP rather than by anything about designability.
+
+    Anchored on the junction the span is bounded by construction: 2 * window,
+    wherever the crossover is, so the TM helices cannot enter it.
+    """
+    manifest = tmp_path / "esm_manifest.tsv"
+    manifest.write_text(
+        "protein_id\taf2_pdb\nHK_A\t" + str(tmp_path / "HK_A.pdb") + "\n")
+    (tmp_path / "HK_A.pdb").write_text("\n".join(
+        f"ATOM  {i:5d}  CA  ALA A{i:4d}      0.000   0.000   0.000  1.00 90.00           C"
+        for i in range(1, 612)) + "\nEND\n")
+    cand = tmp_path / "hamp_swap_parts.tsv"
+    cand.write_text(
+        "protein_id\tchimera_type\tcluster_size\tn_swap_pairs\tjunction_pos\n"
+        "HK_A\tHK_sensor_swap\t3\t9\t214\n")
+    outdir = tmp_path / "out"
+
+    sys.argv = ["prepare_rfdiffusion.py",
+                "--candidates", str(cand),
+                "--af2_manifest", str(manifest),
+                "--domtbl", str(domtbl),
+                "--outdir", str(outdir),
+                "--n_candidates", "5",
+                "--anchor", "junction",
+                "--junction_window", "10"]
+    prepare_rfdiffusion.main()
+
+    import pandas as pd
+    out = pd.read_csv(outdir / "candidates_for_design.tsv", sep="\t")
+    row = out.set_index("protein_id").loc["HK_A"]
+
+    # Anchors sit one window either side of the crossover, both kept fixed.
+    assert (row["sensor_end"], row["hamp_start"]) == (204, 225)
+    # 2 * window designable residues: 205..224 inclusive.
+    assert row["linker_length_original"] == 20
+    assert row["rfdiffusion_contig"] == "A1-204/13-27/A225-611"
+    # The Pfam edges are still recorded, so a table can be told apart from one
+    # built the other way and the discarded geometry stays inspectable.
+    assert (row["pfam_sensor_end"], row["pfam_hamp_start"]) == (51, 171)
+    assert row["anchor"] == "junction"
+    assert row["junction_pos"] == 214
+
+
+def test_junction_anchor_refuses_rather_than_guessing(domtbl, tmp_path):
+    """No junction_pos, or a window off the end of the chain, is a skip.
+
+    Both cases used to be impossible to express at all. Neither should fall
+    back to the Pfam edges silently: that would put a 119-residue span into a
+    table whose `anchor` column says `junction`, which is worse than an empty
+    table because it looks like a result.
+    """
+    manifest = tmp_path / "esm_manifest.tsv"
+    manifest.write_text(
+        "protein_id\taf2_pdb\nHK_A\t" + str(tmp_path / "HK_A.pdb") + "\n")
+    (tmp_path / "HK_A.pdb").write_text("\n".join(
+        f"ATOM  {i:5d}  CA  ALA A{i:4d}      0.000   0.000   0.000  1.00 90.00           C"
+        for i in range(1, 612)) + "\nEND\n")
+    outdir = tmp_path / "out"
+    import pandas as pd
+
+    # (a) column absent entirely
+    cand = tmp_path / "no_junction.tsv"
+    cand.write_text("protein_id\tchimera_type\tcluster_size\tn_swap_pairs\n"
+                    "HK_A\tHK_sensor_swap\t3\t9\n")
+    sys.argv = ["prepare_rfdiffusion.py", "--candidates", str(cand),
+                "--af2_manifest", str(manifest), "--domtbl", str(domtbl),
+                "--outdir", str(outdir), "--anchor", "junction"]
+    prepare_rfdiffusion.main()
+    empty = pd.read_csv(outdir / "candidates_for_design.tsv", sep="\t")
+    assert empty.empty
+    # Header present even with no rows: a skipped-everything run must still be
+    # readable by the next stage rather than a zero-byte parser error.
+    assert "rfdiffusion_contig" in empty.columns
+
+    # (b) window runs past the modelled chain
+    cand2 = tmp_path / "late_junction.tsv"
+    cand2.write_text(
+        "protein_id\tchimera_type\tcluster_size\tn_swap_pairs\tjunction_pos\n"
+        "HK_A\tHK_sensor_swap\t3\t9\t608\n")
+    sys.argv = ["prepare_rfdiffusion.py", "--candidates", str(cand2),
+                "--af2_manifest", str(manifest), "--domtbl", str(domtbl),
+                "--outdir", str(outdir), "--anchor", "junction",
+                "--junction_window", "10"]
+    prepare_rfdiffusion.main()
+    assert pd.read_csv(outdir / "candidates_for_design.tsv", sep="\t").empty

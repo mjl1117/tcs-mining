@@ -30,7 +30,9 @@ rule prepare_rfdiffusion_inputs:
     output:
         "results/rfdiffusion/candidates_for_design.tsv"
     params:
-        n_candidates=config.get("rfdiffusion_n_candidates", 10)
+        n_candidates=config.get("rfdiffusion_n_candidates", 10),
+        anchor=config.get("junction_anchor", "junction"),
+        window=config.get("junction_anchor_window", 10)
     conda:
         "../envs/python.yaml"
     shell:
@@ -40,7 +42,9 @@ rule prepare_rfdiffusion_inputs:
             --af2_manifest {input.af2_manifest} \
             --domtbl {input.domtbl} \
             --outdir results/rfdiffusion \
-            --n_candidates {params.n_candidates}
+            --n_candidates {params.n_candidates} \
+            --anchor {params.anchor} \
+            --junction_window {params.window}
         """
 
 

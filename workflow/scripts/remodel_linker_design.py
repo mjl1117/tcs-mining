@@ -222,6 +222,7 @@ def main():
                 "af2_pdb": r["af2_pdb"],
                 "sensor_end": int(r["sensor_end"]),
                 "hamp_start": int(r["hamp_start"]),
+                "chain_length": int(r["chain_length"]),
                 "natural_linker": gap,
                 "design_length": n,
                 "delta_heptads": (n - gap) // 7,
@@ -270,6 +271,32 @@ def main():
     rows = []
     res_path = outdir / "remodel_designs.tsv"
 
+    def length_wanted(rec):
+        """Residue count a design of this length must have, if it worked.
+
+        Checked because the shortening arm of the matrix does NOT work and
+        said nothing about it. write_blueprint expresses a shorter linker by
+        omitting the surplus residues, which is how a Remodel blueprint is
+        supposed to delete them -- and measured here it deletes nothing:
+        WP_162265031.1 at design_length 17 against a natural linker of 24 came
+        out at 464 residues, exactly the input length and exactly what the
+        unchanged-length design produced. No error, no warning, and a
+        delta_heptads of -1 recorded against a model whose linker is the
+        natural length.
+
+        That matters more than a mislabelled column. The scientific premise of
+        this stage is that linker length mod 7 sets the heptad register
+        (Hatstat 2025), so a third of the matrix -- every delta_heptads = -1
+        row -- was reporting a register shift it never built. Lengthening does
+        work: the +7 arm comes out at 471 = 464 + 7.
+
+        This does not fix deletion; it makes the failure loud. A row with
+        length_ok False is a model whose linker is not the length its own
+        design_length claims, and must not be read as a register variant.
+        """
+        return (int(rec["chain_length"])
+                + int(rec["design_length"]) - int(rec["natural_linker"]))
+
     def flush():
         """Rewrite the results table after every model.
 
@@ -294,15 +321,19 @@ def main():
                 # rerun would not give the same model anyway; scoring what is
                 # there keeps the table complete and the run resumable.
                 cached = pyrosetta.pose_from_pdb(str(out))
+                got, want = cached.total_residue(), length_wanted(rec)
                 rows.append({**{k: v for k, v in rec.items()
                                 if k != "blueprint"},
                              "trajectory": i,
                              "model": str(out),
                              "total_score": sf(cached),
-                             "n_residues": cached.total_residue(),
+                             "n_residues": got,
+                             "n_residues_expected": want,
+                             "length_ok": got == want,
                              "source": "cached"})
+                flag = "" if got == want else f"  LENGTH MISMATCH (wanted {want})"
                 print(f"  {rec['protein_id']} len{rec['design_length']} "
-                      f"traj{i}: cached")
+                      f"traj{i}: cached{flag}")
                 flush()
                 continue
             pose = pose_in.clone()
@@ -322,19 +353,30 @@ def main():
                 continue
             pose.dump_pdb(str(out))
             score = sf(pose)
+            got = pose.total_residue()
+            want = length_wanted(rec)
             rows.append({**{k: v for k, v in rec.items() if k != "blueprint"},
                          "trajectory": i,
                          "model": str(out),
                          "total_score": score,
-                         "n_residues": pose.total_residue(),
+                         "n_residues": got,
+                         "n_residues_expected": want,
+                         "length_ok": got == want,
                          "source": "designed"})
+            flag = "" if got == want else f"  LENGTH MISMATCH (wanted {want})"
             print(f"  {rec['protein_id']} len{rec['design_length']} "
-                  f"traj{i}: {pose.total_residue()} res, {score:.1f} REU")
+                  f"traj{i}: {got} res, {score:.1f} REU{flag}")
             flush()
 
     res = pd.DataFrame(rows)
     flush()
     print(f"\nDesigns: {len(res)} models -> {res_path}")
+    if not res.empty and not res["length_ok"].all():
+        bad = res[~res["length_ok"]]
+        print(f"  {len(bad)} of {len(res)} models are NOT the length their "
+              f"design_length claims -- their linker was not resized, so they "
+              f"are not heptad-register variants. Affected design lengths: "
+              f"{sorted(int(x) for x in bad['design_length'].unique())}")
     if not res.empty:
         print(res.groupby("design_length")["total_score"]
                  .agg(["count", "min", "median"]).to_string())

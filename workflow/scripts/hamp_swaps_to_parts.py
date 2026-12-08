@@ -37,6 +37,16 @@ n_as_donor            pairs where it supplies the sensor
 n_phase_match         pairs whose heptad phases agree (phase_match is True)
 best_motif_score      best N-x-(M/L/I/V) junction-motif score over its pairs
 best_junction_ident   best junction identity (%) over its pairs
+junction_pos          1-indexed position of the N in the N-x-[ML] crossover
+                      anchor, in this protein's own numbering. Carried through
+                      so the junction design stage can anchor on the crossover
+                      this pipeline actually calls, rather than re-deriving a
+                      junction from Pfam domain edges. Note what this coordinate
+                      is NOT: measured over all 429 proteins it sits at a median
+                      86% of the way through the HAMP domain (p10 0.80, p90
+                      0.89), i.e. toward AS2, not at the start of AS1 that
+                      find_junction's docstring describes. See
+                      prepare_rfdiffusion.py --anchor.
 
 Proteins with no Swiss-Prot best hit are dropped and counted: without an
 accession there is no AlphaFold DB entry to fetch, so they cannot reach the
@@ -93,22 +103,34 @@ def main():
 
     # Per-protein aggregation over both roles.
     stats = defaultdict(lambda: {"acceptor": 0, "donor": 0, "phase": 0,
-                                 "motif": 0.0, "ident": 0.0})
+                                 "motif": 0.0, "ident": 0.0,
+                                 "junction": set()})
     for _, r in swaps.iterrows():
         phase_ok = bool(r["phase_match"])
-        for role, pid in (("acceptor", r["acceptor"]), ("donor", r["donor"])):
+        for role, pid, jcol in (("acceptor", r["acceptor"], "junction_pos_a"),
+                                ("donor", r["donor"], "junction_pos_b")):
             s = stats[pid]
             s[role] += 1
             s["phase"] += int(phase_ok)
             s["motif"] = max(s["motif"], float(r["motif_score"]))
             s["ident"] = max(s["ident"], float(r["junction_identity"]))
+            # The crossover position is a property of the protein, not of the
+            # pair: hamp_centric_swap_candidates.py calls find_junction once
+            # per protein and copies the result into every pair it appears in.
+            # Collected as a set so that stops being an assumption — a protein
+            # carrying two different junctions would mean the pair table was
+            # built from inconsistent inputs, and it is reported rather than
+            # silently resolved by whichever row happened to come last.
+            s["junction"].add(int(r[jcol]))
 
-    rows, unmapped = [], []
+    rows, unmapped, inconsistent = [], [], []
     for pid, s in stats.items():
         hit = hits.get(pid)
         if not hit:
             unmapped.append(pid)
             continue
+        if len(s["junction"]) > 1:
+            inconsistent.append((pid, sorted(s["junction"])))
         rows.append({
             "protein_id": pid,
             "best_hit": hit,
@@ -120,6 +142,7 @@ def main():
             "n_phase_match": s["phase"],
             "best_motif_score": s["motif"],
             "best_junction_ident": s["ident"],
+            "junction_pos": min(s["junction"]) if s["junction"] else None,
         })
 
     out = pd.DataFrame(rows).sort_values(
@@ -132,6 +155,10 @@ def main():
     print(f"  distinct proteins:       {len(stats)}")
     print(f"  with Swiss-Prot hit:     {len(out)}")
     print(f"  dropped (no hit):        {len(unmapped)}")
+    if inconsistent:
+        print(f"  WARNING: {len(inconsistent)} protein(s) carry more than one "
+              f"junction_pos across their pairs; using the lowest. "
+              f"{inconsistent[:3]}")
     if not out.empty:
         print(f"  cluster_size: min={out['cluster_size'].min()} "
               f"median={int(out['cluster_size'].median())} "

@@ -124,6 +124,19 @@ def main():
     parser.add_argument("--outdir", required=True)
     parser.add_argument("--n_candidates", type=int, default=10,
                         help="Number of top HK_sensor_swap candidates to prepare")
+    parser.add_argument("--anchor", choices=["junction", "pfam_domain"],
+                        default="junction",
+                        help="What places the rebuilt segment. 'junction' "
+                             "(default): a window either side of this "
+                             "pipeline's own N-x-[ML] crossover call. "
+                             "'pfam_domain': the span between the last Pfam "
+                             "domain before HAMP and HAMP itself -- the "
+                             "original behaviour, which absorbs the "
+                             "Pfam-invisible TM helices into the span.")
+    parser.add_argument("--junction_window", type=int, default=10,
+                        help="Residues each side of the crossover to rebuild "
+                             "when --anchor junction (default 10, so a "
+                             "20-residue designable span).")
     args = parser.parse_args()
 
     Path(args.outdir).mkdir(parents=True, exist_ok=True)
@@ -199,34 +212,104 @@ def main():
         # the insertion then lands against a fixed residue and Remodel fails
         # with "Pose::residue(seqpos) out of range" — a coordinate error for
         # what is really an arithmetic one.
-        gap = hamp_start - sensor_end - 1
+        pfam_lo, pfam_hi = sensor_end, hamp_start
+
+        if args.anchor == "junction":
+            # Anchor the rebuilt segment on the crossover this pipeline
+            # actually calls, not on the gap between Pfam domain edges.
+            #
+            # Why the Pfam-edge anchor had to go: sensor_end is the ali_to of
+            # the last Pfam domain ending before HAMP, and the TM helices
+            # between that domain and HAMP match no Pfam model in the subset.
+            # So the "linker" silently absorbed them. Measured over the 10
+            # design candidates the gap ran 2-144 residues, and 5 of the 10
+            # exceeded the Remodel backend's 40-residue refusal threshold --
+            # half the candidate set never reached design at all, and the half
+            # that did was the half whose sensor domain happened to sit close
+            # to HAMP. Nothing about that selects for designability.
+            #
+            # A window around the crossover is bounded by construction, so the
+            # TM span cannot enter it and no candidate is refused for a reason
+            # that is really a Pfam coverage gap.
+            jp = row.get("junction_pos")
+            if pd.isna(jp):
+                print(f"  Skip {pid}: --anchor junction but no junction_pos "
+                      f"in the parts table")
+                continue
+            jp = int(jp)
+            w = args.junction_window
+            lo, hi = jp - w, jp + w + 1
+            if lo < 2 or hi > chain_len:
+                print(f"  Skip {pid}: junction {jp} +/-{w} falls outside "
+                      f"chain 1-{chain_len}")
+                continue
+        else:
+            lo, hi = pfam_lo, pfam_hi
+
+        # `- 1` because the designable span is the residues STRICTLY BETWEEN
+        # the two anchors, and both anchors are kept: `lo` is the last fixed
+        # residue and `hi` the first fixed residue on the other side, so
+        # hi - lo counts one of them as designable. Downstream this is not
+        # cosmetic. The Remodel backend treats the natural length as the number
+        # of positions it may reuse, so one too many turns the "unchanged
+        # length" design into a design that has to INSERT a residue; the
+        # insertion then lands against a fixed residue and Remodel fails with
+        # "Pose::residue(seqpos) out of range" -- a coordinate error for what is
+        # really an arithmetic one.
+        gap = hi - lo - 1
         linker_min = max(5, gap - 7)
         linker_max = max(linker_min, gap + 7)
-        contig = f"A1-{sensor_end}/{linker_min}-{linker_max}/A{hamp_start}-{chain_len}"
+        contig = f"A1-{lo}/{linker_min}-{linker_max}/A{hi}-{chain_len}"
 
         rows.append({
             "protein_id": pid,
             "uniprot_id": row["uniprot_id"],
             "af2_pdb": pdb_path,
-            "sensor_end": sensor_end,
-            "hamp_start": hamp_start,
+            # The two columns the design backends read. Named sensor_end /
+            # hamp_start for continuity: they are the last fixed residue before
+            # the rebuilt segment and the first fixed residue after it, whatever
+            # placed them. `anchor` records which rule that was, because the two
+            # produce spans that differ by 100+ residues and a table without it
+            # cannot be told apart from one built the other way.
+            "sensor_end": lo,
+            "hamp_start": hi,
+            "anchor": args.anchor,
             "chain_length": chain_len,
             "linker_length_original": gap,
-            "hamp_phase": hamp_start % 7,
+            # Provenance kept for both rules regardless of which is in use, so
+            # a candidate table records the geometry it did NOT use as well.
+            "pfam_sensor_end": pfam_lo,
+            "pfam_hamp_start": pfam_hi,
+            "junction_pos": row.get("junction_pos"),
+            "hamp_phase": hi % 7,
             "linker_phase_compatible": row.get("linker_phase_compatible", None),
             "cluster_size": row["cluster_size"],
             "rfdiffusion_contig": contig,
         })
 
-    out_df = pd.DataFrame(rows)
+    # Columns are declared so that a run where every candidate is skipped still
+    # writes a header. pd.DataFrame([]) has no columns, and to_csv then emits a
+    # zero-byte file that pd.read_csv refuses with "No columns to parse from
+    # file" -- so an upstream stage producing nothing surfaced downstream as a
+    # parser crash in an unrelated script rather than as an empty result here.
+    COLUMNS = ["protein_id", "uniprot_id", "af2_pdb", "sensor_end",
+               "hamp_start", "anchor", "chain_length",
+               "linker_length_original", "pfam_sensor_end", "pfam_hamp_start",
+               "junction_pos", "hamp_phase", "linker_phase_compatible",
+               "cluster_size", "rfdiffusion_contig"]
+    out_df = pd.DataFrame(rows, columns=COLUMNS)
     out_path = Path(args.outdir) / "candidates_for_design.tsv"
     out_df.to_csv(out_path, sep="\t", index=False)
 
-    print(f"\nRFDiffusion inputs prepared: {len(out_df)} candidates")
+    print(f"\nRFDiffusion inputs prepared: {len(out_df)} candidates "
+          f"(--anchor {args.anchor})")
     print(f"  Output: {out_path}")
     if not out_df.empty:
         print(out_df[["protein_id", "sensor_end", "hamp_start",
                        "linker_length_original", "rfdiffusion_contig"]].to_string(index=False))
+        g = out_df["linker_length_original"]
+        print(f"  designable span: min={g.min()} median={g.median():.0f} "
+              f"max={g.max()}")
 
 
 if __name__ == "__main__":

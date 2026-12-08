@@ -146,6 +146,22 @@ pyrosetta_env: pyrosetta_env     # conda env name holding PyRosetta
 linker_n_designs: 5
 linker_heptads: 1                # try lengths within +/- this many heptads
 linker_max_gap: 40               # skip wider gaps: those span the TM helices
+
+# What places the segment the design stage rebuilds.
+#
+# junction (default): a window either side of this pipeline's own N-x-[ML]
+#   crossover call (junction_pos in the parts table). Bounded by construction,
+#   so the span is the same size for every protein and the TM helices cannot
+#   get into it.
+# pfam_domain: the span between the last Pfam domain ending before HAMP and
+#   HAMP itself. This was the original behaviour and it is kept for comparison
+#   only. The TM helices match no profile in the TCS subset, so they sit inside
+#   the span unseen: on the 10 design candidates it gave spans of 2-144
+#   residues (median 50) and linker_max_gap above then refused 5 of the 10 --
+#   half the set, chosen by how close each sensor domain happened to sit to
+#   HAMP rather than by anything about the design.
+junction_anchor: junction
+junction_anchor_window: 10       # residues each side; 10 -> a 20-residue span
 rfdiffusion_path: "~/RFdiffusion"
 rfdiffusion_n_candidates: 10
 rfdiffusion_n_designs: 10
