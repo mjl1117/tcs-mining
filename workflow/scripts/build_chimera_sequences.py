@@ -4,12 +4,39 @@
 For each acceptor/donor pair in the chimera screen, constructs the fusion
 protein by concatenating:
 
-    acceptor[1 : junction_pos_a]  +  donor[junction_pos_b : end]
+    acceptor[1 : junction_pos_a + 1]  +  donor[junction_pos_b + 2 : end]
 
-The junction positions define where the N-x-[ML] HAMP AS-1 motif begins.
-Acceptor contributes its sensor domain + TM1 + periplasmic loop + TM2 up to
-the junction; donor contributes its HAMP domain + DHp + CA kinase core from
-the junction onward. The resulting chimera has:
+`junction_pos` is the position of the fully conserved Asn, i.e. position 1 of
+the N-x-(M/L) motif. The crossover bond is NOT there: it falls between the
+motif's 2nd and 3rd positions.
+
+That comes from the reference definition this pipeline is built on
+(Peruzzi JA et al., PNAS 120:e2218610120 (2023), Fig. 4B, transferred from
+NarX/P0AFA2). In NarX the motif is Asn217-Asn218-Met219, Asn217 is the
+conserved column, and the crossover is "after Asn218": the sensing parent
+contributes up to and INCLUDING the residue aligned to Asn218 (motif position
+2), and the kinase parent contributes from Met219 (motif position 3) onward.
+So the acceptor keeps through junction_pos + 1 and the donor resumes at
+junction_pos + 2.
+
+This used to cut at junction_pos itself -- acceptor[:j-1] + donor[j-1:] --
+placing the crossover two residues N-terminal of the published one, and
+handing the chimera the DONOR's conserved Asn instead of the acceptor's. It
+was invisible for two reasons: the shift is the same size on both sides, so
+every chimera came out the correct total length, and the junction window
+printed for inspection was taken around the cut, so it always looked
+self-consistent. Measured on the first candidate pair (acceptor motif NAL at
+218): the junction read LVAALNRLVV where the convention gives AALNALVVQE.
+
+Note the crossover is NOT at the start of AS1. At ~81% of the way through the
+NarX HAMP landmark (176-228) it is in the AS2-proximal half, which is why
+tcschimera calls this definition HAMP_AS2. Earlier wording here said "where
+the N-x-[ML] HAMP AS-1 motif begins", which is wrong twice over and was taken
+at face value long enough to cost a round of analysis.
+
+Acceptor contributes its sensor domain + TM1 + periplasmic loop + TM2 and the
+first part of HAMP up to the crossover; donor contributes the rest of HAMP +
+DHp + CA kinase core from the crossover onward. The resulting chimera has:
 
   - NEW input specificity (from the acceptor sensor)
   - ORIGINAL output specificity (donor HAMP + kinase routes signal to donor RR)
@@ -125,8 +152,11 @@ def main() -> None:
 
     for _, row in candidates.iterrows():
         a, b  = row["acceptor"], row["donor"]
-        j_a   = int(row["junction_pos_a"])   # 1-indexed, start of acceptor HAMP
-        j_b   = int(row["junction_pos_b"])   # 1-indexed, start of donor HAMP
+        # 1-indexed position of the conserved Asn (motif position 1) in each
+        # parent. The crossover is two residues 3' of it -- see the module
+        # docstring for the NarX mapping.
+        j_a   = int(row["junction_pos_a"])
+        j_b   = int(row["junction_pos_b"])
 
         seq_a = seqs.get(a)
         seq_b = seqs.get(b)
@@ -135,10 +165,12 @@ def main() -> None:
             skipped += 1
             continue
 
-        # Chimera: acceptor sensor+TM (0-indexed: [0:j_a-1]) + donor HAMP+kinase ([j_b-1:])
-        # junction_pos is 1-indexed; Python slicing is 0-indexed
-        sensor_part = seq_a[:j_a - 1]          # up to but NOT including junction residue
-        hamp_part   = seq_b[j_b - 1:]          # from junction residue onward (includes N-x-[ML])
+        # junction_pos is 1-indexed; Python slicing is 0-indexed. The acceptor
+        # keeps through motif position 2 (j_a + 1), so the slice end is
+        # (j_a + 1); the donor resumes at motif position 3 (j_b + 2), so the
+        # slice start is (j_b + 1).
+        sensor_part = seq_a[:j_a + 1]          # through the conserved Asn and the x
+        hamp_part   = seq_b[j_b + 1:]          # from the motif's M/L onward
 
         chimera_seq  = sensor_part + hamp_part
         cid          = chimera_id(a, b, j_a, j_b)
@@ -199,12 +231,15 @@ def main() -> None:
     #      - hamp_fasta with per-protein HAMP start positions
     #        (header format: ">chimera_id_HAMP_1 hamp_start=N")
     #
-    #    The HAMP start in a chimera = junction_pos_a - 1 (0-indexed length of
-    #    the acceptor sensor fragment, which is where HAMP begins in the chimera).
+    #    The crossover offset in the chimera = len(sensor_part) = junction_pos_a
+    #    + 1, the acceptor's contribution. This is the crossover, not the start
+    #    of HAMP: HAMP begins ~40 residues earlier, in the acceptor. It is
+    #    reported as the HAMP anchor because that is what run_esmfold.py reads
+    #    to place its pLDDT window, and the window wants the junction.
     # ------------------------------------------------------------------
     screen_tsv_rows = [{"acceptor": r["chimera_id"], "donor": r["chimera_id"],
-                        "junction_pos_a": r["junction_pos_a"] - 1,
-                        "junction_pos_b": r["junction_pos_a"] - 1}
+                        "junction_pos_a": r["junction_pos_a"] + 1,
+                        "junction_pos_b": r["junction_pos_a"] + 1}
                        for r in rows]
     screen_tsv_path = outdir / "chimera_fold_screen.tsv"
     pd.DataFrame(screen_tsv_rows).to_csv(screen_tsv_path, sep="\t", index=False)
@@ -212,8 +247,10 @@ def main() -> None:
     hamp_faa_lines: list[str] = []
     for r in rows:
         cid        = r["chimera_id"]
-        hamp_start = r["junction_pos_a"] - 1   # 0-indexed → but hamp_fasta uses 1-indexed
-        hamp_start_1idx = hamp_start            # junction_pos_a is already 1-indexed
+        # Offset of the crossover in the chimera, 1-indexed: the acceptor
+        # contributes junction_pos_a + 1 residues, so the donor's first residue
+        # sits at junction_pos_a + 2 and the crossover bond precedes it.
+        hamp_start_1idx = r["junction_pos_a"] + 1
         hamp_faa_lines.append(f">{cid}_HAMP_{hamp_start_1idx} HAMP_start={hamp_start_1idx}")
         hamp_faa_lines.append("X")              # placeholder sequence (only header is parsed)
     hamp_faa_path = outdir / "chimera_hamp_positions.faa"

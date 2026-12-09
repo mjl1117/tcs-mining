@@ -2,17 +2,19 @@
 """HAMP-centric sensor-swap candidate finder.
 
 Core insight (Peruzzi 2023, Fig. 4B):
-  The chimera crossover point is the N-x-[ML] motif that begins HAMP-AS1.
+  The chimera crossover point is the conserved N-x-[ML] motif in the
+  AS2-proximal half of HAMP (NOT the start of AS1).
   This is NOT the same as HMMER's ali_from for the HAMP Pfam domain — the Pfam
   HAMP profile (PF00672) starts from TM2, placing ali_from ~30-40 residues
-  upstream of the actual AS-1 junction. Identity computed on the full Pfam HAMP
-  hit conflates TM2 diversity with AS-1 conservation, producing spuriously low
+  upstream of the crossover (measured here: median 43). Identity computed on the
+  full Pfam HAMP hit conflates TM2 diversity with junction conservation,
+  producing spuriously low
   similarity between known-compatible chimera partners (NarX/CusS: 27% on full
   HAMP hit, but ~50% on the junction-centered window).
 
 Selection logic:
-  1. For each HAMP-containing protein, find the N-x-[ML] motif that marks the
-     AS-1 helix start in a search window around HMMER HAMP_start.
+  1. For each HAMP-containing protein, find the N-x-[ML] crossover motif in a
+     search window around HMMER HAMP_start.
   2. Extract a ±JUNCTION_WINDOW residue stretch centered on that N.
   3. Use Biopython PairwiseAligner (BLOSUM62) for all-vs-all junction identity —
      correct for short 50-aa sequences where MMseqs2 k-mers miss twilight-zone hits.
@@ -115,18 +117,30 @@ def write_fasta(records: dict[str, str], path: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Junction detection: find the N-x-[ML] motif that begins HAMP-AS1
+# Junction detection: find the conserved N-x-[ML] crossover motif
+#
+# This motif does NOT begin HAMP-AS1, which earlier wording here claimed. In
+# the NarX reference (P0AFA2) the motif is Asn217-Asn218-Met219 and the HAMP
+# landmark is 176-228, so it sits ~81% of the way through HAMP -- in the
+# AS2-proximal half. Measured over the 429 proteins this pipeline calls a
+# junction for, the hit lands at a median 86% of the Pfam HAMP span (p10 0.80,
+# p90 0.89), which agrees with the reference rather than contradicting it.
+# tcschimera calls the same definition HAMP_AS2 for this reason.
 # ---------------------------------------------------------------------------
 
 # Full Peruzzi Fig. 4B crossover motif — 5 positions:
 #   pos 1: N  — fully conserved
 #   pos 2: x  — variable; NOT D/E (acidic); Peruzzi shows N,T,K,H,T across 5 donors
 #               Acidic residues at pos2 indicate spurious match (e.g. NEM in NarX TM2)
-#   pos 3: M or L — strongly conserved hydrophobic anchor of HAMP-AS1
+#   pos 3: M or L — strongly conserved hydrophobic anchor; NarX Met219, the
+#               first residue the kinase parent contributes
 #   pos 4: L, V, or I — strongly conserved (first heptad hydrophobic core)
 #   pos 5: L, I, V, or F — partially conserved (second heptad position)
 #
-# Detection: use the 3-aa anchor (N[^DE][ML]) to find the junction.
+# Detection: use the 3-aa anchor (N[^DE][ML]) to find the junction. Note the
+# reference definition's own regex is N[A-Z][ML]; excluding D/E at pos 2 is a
+# deliberate narrowing, justified above, and pos-2 scoring applies the same
+# rule. It can in principle miss a real motif with an acidic pos 2.
 # After finding the junction, score how many of the extended positions match.
 _MOTIF_RE = re.compile(r"N[^DE]([ML])")
 
@@ -136,7 +150,7 @@ _MOTIF_POS5 = frozenset("LIVF")
 
 
 def score_motif(seq: str, junction_pos: int) -> int:
-    """Score the Peruzzi 5-residue AS-1 crossover motif (0–5).
+    """Score the Peruzzi 5-residue crossover motif (0–5).
 
     junction_pos is 0-indexed position of N in the full sequence.
     Returns count of positions matching the Peruzzi consensus (max 5):
@@ -159,6 +173,13 @@ def find_junction(protein_id: str,
                   hamp_info: dict,
                   full_seqs: dict) -> int | None:
     """Return 0-indexed position of N in N-x-[ML] within the full protein.
+
+    This is motif position 1, the fully conserved Asn column. The crossover
+    BOND is not here: per the reference definition it falls between motif
+    positions 2 and 3 (NarX: after Asn218, before Met219), so a consumer that
+    cuts a sequence must cut at this position + 2. build_chimera_sequences.py
+    cut at this position itself and so placed every crossover two residues too
+    far N-terminal.
 
     Searches the extracted HAMP region (from ext_start to ext_start+len(seq))
     for the Peruzzi crossover motif. Returns the FIRST match at or after
