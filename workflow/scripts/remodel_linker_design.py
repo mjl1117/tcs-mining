@@ -83,6 +83,11 @@ def write_blueprint(path, chain_len, sensor_end, hamp_start, linker_len, seq):
     Residues 1..sensor_end and hamp_start..chain_len are kept untouched.
     The natural residues strictly between them are replaced by the insert.
 
+    A longer linker is expressed with `0 x H` insertion lines, a shorter one by
+    omitting input residues. Both edits are placed in the interior of the
+    rebuilt segment -- see the measurements below for why that is not optional,
+    and why the shortening arm silently did nothing until it was.
+
     The middle column must be the residue's actual one-letter code. It was `.`
     here, which Remodel could not read as an amino acid: it reported
     "AA for build: VVVV..." across the whole chain -- i.e. it treated every
@@ -92,24 +97,43 @@ def write_blueprint(path, chain_len, sensor_end, hamp_start, linker_len, seq):
     """
     natural = list(range(sensor_end + 1, hamp_start))   # the existing linker
 
-    # Reuse as many original linker positions as the target length allows,
-    # rebuilt as helix; any shortfall is made up with `0 x H` insertions.
-    # Dropping surplus original positions is how a SHORTER linker is expressed.
-    reuse = natural[:linker_len]
-    extra = linker_len - len(reuse)
+    # Every edit -- inserting or deleting -- must sit INSIDE the rebuilt
+    # segment, with at least one rebuilt residue on each flank. Never against a
+    # fixed `.` residue. Both arms were measured on the same candidate, and the
+    # two failure modes are not alike:
+    #
+    #   INSERTION, +7 residues, blueprint 471 lines
+    #     inserts at the C-end, abutting the fixed residue at hamp_start  FAILED
+    #     inserts in the middle of the rebuilt linker                     ok
+    #     inserts in the middle, plus a rebuilt residue on each flank     ok
+    #     same as the middle case but inserted as loop rather than helix  ok
+    #
+    #   DELETION, -7 residues, blueprint 457 lines, input chain 464
+    #     omitted run abutting the fixed residue at hamp_start   no-op, 464 res
+    #     omitted run abutting the fixed residue at sensor_end   no-op, 464 res
+    #     omitted run interior, rebuilt residues both flanks     457 res
+    #     same, rebuilt as loop rather than helix                457 res
+    #
+    # An adjacent insertion fails loudly, with Remodel's
+    # "Pose::residue(seqpos) out of range" -- a coordinate error for what is
+    # really a layout rule. An adjacent DELETION does something worse: it
+    # succeeds, returns a pose of the original length, and reports nothing. So
+    # `reuse = natural[:linker_len]`, which drops the surplus off the tail and
+    # therefore always abutted hamp_start, deleted nothing on every candidate
+    # while the table recorded a -1 heptad shift. The secondary-structure
+    # letter is irrelevant in both arms; only the position is.
+    if linker_len >= len(natural):
+        reuse = list(natural)
+    else:
+        # Shortening: omit a run from the MIDDLE, keeping flanking rebuilt
+        # residues. Clamped to leave at least one rebuilt residue on each side,
+        # which is what makes the omission interior rather than adjacent.
+        ndel = len(natural) - linker_len
+        start = max(1, min(len(natural) // 2 - ndel // 2,
+                           len(natural) - ndel - 1))
+        reuse = natural[:start] + natural[start + ndel:]
 
-    # Insertions must sit INSIDE the rebuilt segment, never against a fixed
-    # residue. Measured on one candidate (+7 residues, blueprint 471 lines):
-    #
-    #   inserts at the C-end, abutting the fixed residue at hamp_start  FAILED
-    #   inserts in the middle of the rebuilt linker                     ok
-    #   inserts in the middle, plus a rebuilt residue on each flank     ok
-    #   same as the middle case but inserted as loop rather than helix  ok
-    #
-    # The failure is Remodel's "Pose::residue(seqpos) out of range", not a
-    # complaint about the blueprint, so it reads as a coordinate bug rather
-    # than a layout rule. Hence: split the reused residues and insert at the
-    # midpoint.
+    extra = linker_len - len(reuse)
     mid = len(reuse) // 2
 
     # With fewer than two reusable positions there is no interior to insert
