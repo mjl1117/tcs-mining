@@ -36,6 +36,7 @@ Ground truth validation:
 
 import argparse
 import os
+import collections
 import re
 import tempfile
 from pathlib import Path
@@ -50,7 +51,24 @@ from Bio.Align import PairwiseAligner, substitution_matrices
 
 HAMP_ID_THRESHOLD = 35.0    # % junction identity — permissive to recover ground truths
 JUNCTION_WINDOW   = 25      # residues on each side of N for comparison (50 aa total)
-MOTIF_SEARCH_PAD  = 60      # search for N-x-[ML] up to this many residues past HAMP_start
+MOTIF_SEARCH_PAD  = 60      # fallback window past HAMP_start, when HAMP_end is absent
+
+#: Offset of the crossover's conserved Asn from the HAMP domain END.
+#:
+#: This is the anchor the search uses, because it is the sharp one. Pfam
+#: PF00672's ali_from varies with how much of TM2 the profile absorbs, so the
+#: distance from HAMP_start to the crossover ranges over tens of residues;
+#: ali_to lands on a conserved column. Measured against tcschimera's mapper
+#: over 120 mined kinases, on the 104 where the two already agreed:
+#:
+#:   Asn position - HAMP_end:  median -7, p10 -8, p90 -6
+#:   -7: 57   -8: 20   -6: 18   -5: 6
+#:
+#: and -10..-4 covers 92% of all 120. NarX independently agrees: HAMP 176-228,
+#: conserved Asn217, so -11 by the landmark table's HAMP end -- the Pfam hit on
+#: a mined sequence ends a few residues earlier than the structural landmark.
+CROSSOVER_OFFSET_FROM_HAMP_END = -7
+CROSSOVER_OFFSET_TOLERANCE     = 5      # accept Asn within +/- this of the above
 SENSOR_ID_MAX     = None    # no upper cap on sensor identity (any divergence qualifies)
 
 
@@ -77,9 +95,12 @@ def parse_hamp_fasta(hamp_fasta: str) -> dict[str, dict]:
                 hamp_start = int(parts[1].split("=")[1])
                 m = re.search(r"extracted_residues=(\d+)", line)
                 ext_start = int(m.group(1)) if m else max(1, hamp_start - 30)
+                me = re.search(r"HAMP_end=(\d+)", line)
+                hamp_end = int(me.group(1)) if me else None
                 current_id = protein_id
                 records[protein_id] = {
                     "hamp_start": hamp_start,
+                    "hamp_end":   hamp_end,
                     "ext_start":  ext_start,
                 }
                 current_seq = []
@@ -142,7 +163,16 @@ def write_fasta(records: dict[str, str], path: str) -> None:
 # deliberate narrowing, justified above, and pos-2 scoring applies the same
 # rule. It can in principle miss a real motif with an acidic pos 2.
 # After finding the junction, score how many of the extended positions match.
-_MOTIF_RE = re.compile(r"N[^DE]([ML])")
+# Detection regex. Position 2 is unconstrained, matching the reference
+# definition's own `N[A-Z][ML]`. It used to be `N[^DE][ML]`, excluding acidic
+# residues to suppress spurious hits in TM2 -- a reasonable guard when the
+# search was a first-match scan over 66 residues, but it also discards real
+# motifs. WP_006428459.1's crossover is NEM at HAMP_end-6, exactly where the
+# offset rule expects it, and the old regex could not see it at all. Now that
+# candidates are ranked rather than taken first, pos-2 acidity is handled where
+# it belongs: score_motif withholds a point for it, so an acidic pos 2 loses
+# only a tie.
+_MOTIF_RE = re.compile(r"N[A-Z]([ML])")
 
 # Extended pattern for scoring positions 4 and 5 downstream of the N-x-[ML] anchor
 _MOTIF_POS4 = frozenset("LVI")
@@ -171,38 +201,84 @@ def score_motif(seq: str, junction_pos: int) -> int:
 
 def find_junction(protein_id: str,
                   hamp_info: dict,
-                  full_seqs: dict) -> int | None:
-    """Return 0-indexed position of N in N-x-[ML] within the full protein.
+                  full_seqs: dict,
+                  return_flag: bool = False):
+    """Locate the crossover motif's conserved Asn. 0-indexed, or None.
 
-    This is motif position 1, the fully conserved Asn column. The crossover
-    BOND is not here: per the reference definition it falls between motif
-    positions 2 and 3 (NarX: after Asn218, before Met219), so a consumer that
-    cuts a sequence must cut at this position + 2. build_chimera_sequences.py
-    cut at this position itself and so placed every crossover two residues too
-    far N-terminal.
+    This is motif position 1. The crossover BOND is not here: per the reference
+    definition it falls between motif positions 2 and 3 (NarX: after Asn218,
+    before Met219), so a consumer cutting a sequence cuts at this position + 2.
+    build_chimera_sequences.py once cut here and placed every crossover two
+    residues too far N-terminal.
 
-    Searches the extracted HAMP region (from ext_start to ext_start+len(seq))
-    for the Peruzzi crossover motif. Returns the FIRST match at or after
-    HAMP_start-5 (allows for small HMMER boundary jitter).
+    Selection, in order:
 
-    Returns None if motif not found in the search window.
+    1. Candidates are the N-x-(M/L) matches whose Asn lies within
+       CROSSOVER_OFFSET_TOLERANCE of HAMP_end + CROSSOVER_OFFSET_FROM_HAMP_END.
+    2. Among those, the highest Peruzzi 5-position score wins
+       (score_motif: pos1 N, pos2 not acidic, pos3 M/L, pos4 L/V/I, pos5 L/I/V/F).
+    3. Ties break toward the expected offset.
+
+    This replaced "first match in a 66-residue window starting at HAMP_start",
+    which was wrong in two ways at once. It anchored on the drifting end of the
+    Pfam hit, and it resolved multiple candidates by sequence order -- so a
+    weak motif a few residues before HAMP_start beat the real one 40 residues
+    later. Of 120 mined kinases it disagreed with tcschimera's validated mapper
+    on 16; on six of those the first-match pick sat at -2% to 39% of the HAMP
+    span while the correct one sat at 84-86%.
+
+    Note what this does NOT do: it does not predict the crossover from
+    structure or from an alignment to NarX. It is a positional prior plus a
+    motif score, fitted to agree with the mapper that does. A call outside the
+    expected band is therefore reported rather than trusted -- see the flags.
+
+    With return_flag, returns (pos, flag) where flag is "" for a clean call,
+    or names why the call is weak: no HAMP_end to anchor on, nothing in the
+    expected band, or a low-scoring motif.
     """
     info = hamp_info.get(protein_id)
     if info is None or protein_id not in full_seqs:
-        return None
+        return (None, "no-hamp-info") if return_flag else None
 
     full_seq   = full_seqs[protein_id]
-    hamp_start = info["hamp_start"]      # 1-indexed in full protein
-    # Convert to 0-indexed and define search window
-    search_from = max(0, hamp_start - 6)                    # a few residues before
-    search_to   = min(len(full_seq), hamp_start + MOTIF_SEARCH_PAD)
-    window      = full_seq[search_from:search_to]
+    hamp_start = info["hamp_start"]              # 1-indexed in full protein
+    hamp_end   = info.get("hamp_end")
+    flags      = []
 
-    m = _MOTIF_RE.search(window)
-    if m is None:
-        return None
-    # Return 0-indexed position in full_seq
-    return search_from + m.start()
+    def scored(p0):
+        """(score, -distance from the expected offset) for a 0-indexed Asn."""
+        d = abs((p0 + 1 - hamp_end) - CROSSOVER_OFFSET_FROM_HAMP_END) \
+            if hamp_end else 0
+        return (score_motif(full_seq, p0), -d)
+
+    if hamp_end:
+        centre = hamp_end + CROSSOVER_OFFSET_FROM_HAMP_END       # 1-indexed Asn
+        lo = max(1, centre - CROSSOVER_OFFSET_TOLERANCE)
+        hi = min(len(full_seq), centre + CROSSOVER_OFFSET_TOLERANCE)
+        cands = [m.start() for m in _MOTIF_RE.finditer(full_seq)
+                 if lo <= m.start() + 1 <= hi]
+        if cands:
+            best = max(cands, key=scored)
+            if score_motif(full_seq, best) < 3:
+                flags.append(f"low-motif-score({score_motif(full_seq, best)}/5)")
+            return (best, ";".join(flags)) if return_flag else best
+        flags.append("no-motif-in-expected-band")
+    else:
+        # No HAMP_end in the header: an older hamp_linker_regions.faa. Fall back
+        # to the wide scan so the stage still produces junctions, and say so,
+        # because this is the behaviour that was measurably worse.
+        flags.append("no-HAMP-end-anchor")
+
+    # Fallback: the old wide window, but ranked rather than first-match.
+    search_from = max(0, hamp_start - 6)
+    search_to   = min(len(full_seq), hamp_start + MOTIF_SEARCH_PAD)
+    cands = [search_from + m.start()
+             for m in _MOTIF_RE.finditer(full_seq[search_from:search_to])]
+    if not cands:
+        flags.append("no-motif-found")
+        return (None, ";".join(flags)) if return_flag else None
+    best = max(cands, key=scored)
+    return (best, ";".join(flags)) if return_flag else best
 
 
 # ---------------------------------------------------------------------------
@@ -310,8 +386,10 @@ def main() -> None:
 
     W = args.junction_window
     motif_scores = {}   # protein_id -> Peruzzi 5-position motif score (0-5)
+    junction_flags = {}  # protein_id -> "" for a clean call, else why it is weak
     for pid in hamp_info:
-        j = find_junction(pid, hamp_info, full_seqs)
+        j, jflag = find_junction(pid, hamp_info, full_seqs, return_flag=True)
+        junction_flags[pid] = jflag
         if j is None:
             continue
         full = full_seqs[pid]
@@ -329,6 +407,17 @@ def main() -> None:
     n_without    = len(hamp_info) - n_with_motif
     print(f"  {n_with_motif} proteins with N-x-[ML] motif found "
           f"({n_without} skipped — motif absent in search window)")
+    # Weak calls are counted out loud. A junction outside the expected band, or
+    # one found only by the fallback scan, is the call most likely to be wrong,
+    # and it used to be indistinguishable from a clean one.
+    weak = collections.Counter(f for pid, f in junction_flags.items()
+                               if f and pid in junctions)
+    if weak:
+        print("  junction call warnings:")
+        for f, n in weak.most_common():
+            print(f"    {n:5d}  {f}")
+    else:
+        print("  all junction calls fell in the expected band")
 
     # ------------------------------------------------------------------
     # 3. All-vs-all pairwise junction alignment
@@ -365,6 +454,8 @@ def main() -> None:
                 # Motif score (0-5): how many Peruzzi consensus positions match
                 "motif_score_a":     motif_scores.get(a, 0),
                 "motif_score_b":     motif_scores.get(b, 0),
+                "junction_flag_a":   junction_flags.get(a, ""),
+                "junction_flag_b":   junction_flags.get(b, ""),
             })
     print(f"\n  {len(rows)} pairs pass junction identity >= {args.hamp_threshold}%")
 

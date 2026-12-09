@@ -104,7 +104,8 @@ def main():
     # Per-protein aggregation over both roles.
     stats = defaultdict(lambda: {"acceptor": 0, "donor": 0, "phase": 0,
                                  "motif": 0.0, "ident": 0.0,
-                                 "junction": set()})
+                                 "junction": set(),
+                                 "junction_flag": set()})
     for _, r in swaps.iterrows():
         phase_ok = bool(r["phase_match"])
         for role, pid, jcol in (("acceptor", r["acceptor"], "junction_pos_a"),
@@ -122,6 +123,15 @@ def main():
             # built from inconsistent inputs, and it is reported rather than
             # silently resolved by whichever row happened to come last.
             s["junction"].add(int(r[jcol]))
+            # Carry the detector's own warning forward. A junction called only
+            # by the fallback scan, or on a weak motif, is the one most likely
+            # to be wrong, and the design stage has no way to re-derive that.
+            # pandas reads an empty flag cell as NaN, which is truthy, so the
+            # emptiness test has to be pd.notna and not a bare truth check.
+            fcol = "junction_flag_" + jcol[-1]      # junction_pos_a -> _a
+            fval = r.get(fcol)
+            if pd.notna(fval) and str(fval).strip():
+                s["junction_flag"].add(str(fval))
 
     rows, unmapped, inconsistent = [], [], []
     for pid, s in stats.items():
@@ -143,6 +153,7 @@ def main():
             "best_motif_score": s["motif"],
             "best_junction_ident": s["ident"],
             "junction_pos": min(s["junction"]) if s["junction"] else None,
+            "junction_flag": ";".join(sorted(s["junction_flag"])),
         })
 
     out = pd.DataFrame(rows).sort_values(

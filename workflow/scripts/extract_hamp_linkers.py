@@ -81,8 +81,16 @@ def main():
                 skipped_too_short += 1
                 continue
             linker_rec.id = f"{rec.id}_HAMP_{hamp_from}"
+            # HAMP_end is carried because the crossover motif's position is
+            # anchored on it, not on HAMP_start. Pfam PF00672's ali_from drifts
+            # with how much of TM2 the profile absorbs, while ali_to lands on a
+            # conserved column: measured over 120 proteins the crossover's
+            # conserved Asn sits at ali_to - 7 (median; -8..-6 covers 105 of
+            # them). hamp_centric_swap_candidates.py reads it from here, so this
+            # header is an interface -- see parse_hamp_fasta.
             linker_rec.description = (
-                f"HAMP_start={hamp_from} extracted_residues={start+1}-{end}"
+                f"HAMP_start={hamp_from} HAMP_end={hamp_to} "
+                f"extracted_residues={start+1}-{end}"
             )
             SeqIO.write(linker_rec, out, "fasta")
             written += 1
