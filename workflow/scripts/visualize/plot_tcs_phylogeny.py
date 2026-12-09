@@ -53,7 +53,8 @@ DBD_COLORS = {
 }
 
 # Literature-characterized chimera systems to label on tree
-HIGHLIGHT_SYSTEMS = {"NarXL", "EnvZ-OmpR", "TorSR", "NarX", "NarL", "EnvZ", "OmpR", "TorS", "TorR"}
+HIGHLIGHT_SYSTEMS = {"NarXL", "EnvZ-OmpR", "TorSR",
+                     "NarX", "NarL", "EnvZ", "OmpR", "TorS", "TorR"}
 
 
 def classify_tip(name: str, annotation_df) -> tuple:

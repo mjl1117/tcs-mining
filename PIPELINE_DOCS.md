@@ -377,6 +377,29 @@ Classifies RR proteins by DBD family from DIAMOND annotation keywords:
 |---|---|
 | `known_tcs_system` | Matched system name from well_characterized_tcs.tsv |
 | `chimera_validated` | yes if a domain swap on this system was characterized in the literature |
+| `chimera_validated_part` | which part was swapped: `rr_dbd`, `hk_hamp`, or both |
+| `chimera_validation_source` | citation key: `Schmidl2019` (DBD swaps) / `Peruzzi2023` (HAMP crossovers) |
+
+#### Systems from these papers that are not yet in the table
+
+`chimera_validated` only ever marks a system that is *already* a row here, so
+the flag undercounts the literature. Schmidl 2019 swapped eleven DBDs and
+Peruzzi 2023 used five HAMP donors; of those sixteen proteins, four are
+present (OmpR, TorR, NarL, NarX) and twelve are not:
+
+| paper | part | proteins still missing |
+|---|---|---|
+| Schmidl 2019 | OmpR/PhoB-type DBD | CcaR, PsdR, YxdJ, BceR, ManR |
+| Schmidl 2019 | NarL/FixJ-type DBD | YdfI, UhpA, LiaR |
+| Peruzzi 2023 | HAMP crossover | NrsS, RssA, CusS, VanS |
+
+They are left out rather than guessed because each row needs a verified
+UniProt accession for the right strain, and `GT-1`/`GT-2` match on
+`hk_swiss_prot_keywords` against Swiss-Prot hit titles. Adding a row with the
+wrong strain's accession would make ground-truth validation pass or fail for
+the wrong reason, which is worse than a known gap. Resolve them against
+`rest.uniprot.org` before adding.
+
 
 Candidates are sorted: `chimera_validated=True` first, then by chimera_type,
 then cluster_size descending.
@@ -475,8 +498,9 @@ Five automated checks against `well_characterized_tcs.tsv`:
 - `FAIL` — unmet and indicates a pipeline bug; script exits with code 1
 
 **Literature-characterized systems (`chimera_validated=yes`):**
-- **NarXL** — E. coli K-12 nitrate/nitrite sensor; NarL DBD swapped in Schmidl 2019
-- **TorSR** — E. coli K-12 TMAO sensor; TorR DBD swapped in Schmidl 2019
+- **NarXL** — E. coli K-12 nitrate/nitrite sensor. NarL DBD swapped in Schmidl 2019; NarX HAMP crossover is the reference junction this workflow transfers (Peruzzi 2023 Fig. 4B).
+- **EnvZ-OmpR** — E. coli K-12 osmolarity sensor; OmpR DBD swapped in Schmidl 2019.
+- **TorSR** — E. coli K-12 TMAO sensor; TorR DBD swapped in Schmidl 2019.
 
 ### Stage 18: RFDiffusion Linker Design (`rfdiffusion.smk`)
 

@@ -15,6 +15,7 @@ rule validate_ground_truth:
 
     Literature-characterized systems (chimera_validated=yes):
       NarXL      (NarL DBD, Schmidl 2019; NarX HAMP crossover, Peruzzi 2023)
+      EnvZ-OmpR  (OmpR DBD, Schmidl 2019)
       TorSR      (TorR DBD, Schmidl 2019)
     """
     input:

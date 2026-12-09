@@ -14,7 +14,11 @@ from validate_ground_truth import (
     check_phase_coherence,
 )
 
-# Minimal reference table: two rows carry chimera_validated=yes
+# Minimal reference table exercising both branches of the chimera_validated
+# filter: two rows yes, one no. The system names here are illustrative test
+# data, NOT the real table's assignment -- in
+# data/reference/well_characterized_tcs.tsv the validated systems are NarXL,
+# EnvZ-OmpR and TorSR, and PhoRB is no.
 REF = pd.DataFrame([
     {
         "system_name": "NarXL",
@@ -76,12 +80,12 @@ def test_annotation_coverage_none():
     assert "not yet available" in result["message"]
 
 
-def test_annotation_coverage_non_working_not_required():
+def test_annotation_coverage_unvalidated_system_not_required():
     """EnvZOmpR (chimera_validated=no) is not checked."""
     ann = _make_ann(["Nitrate sensor NarX ECOLI", "Phosphate sensor PhoR ECOLI"])
     result = check_annotation_coverage(REF, ann, "HK", "GT-1")
     assert result["status"] == "PASS"
-    assert result["n_pass"] == 2  # only 2 working systems checked
+    assert result["n_pass"] == 2  # only the 2 validated systems checked
 
 
 # ─── GT-3 ────────────────────────────────────────────────────────────────────
