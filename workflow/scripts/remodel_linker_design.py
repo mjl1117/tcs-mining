@@ -173,6 +173,37 @@ def in_phase_lengths(natural, heptads, floor=4):
     return sorted(set(out))
 
 
+def parse_delta_heptads(spec):
+    """Turn a --delta-heptads string into a set of offsets, or None for all.
+
+    Raises ValueError on anything that is not comma-separated integers, so a
+    typo is reported at startup instead of as an empty design matrix after the
+    candidate table has been read.
+    """
+    if spec is None:
+        return None
+    values = {int(x) for x in str(spec).split(",") if x.strip() != ""}
+    if not values:
+        raise ValueError("no values given")
+    return values
+
+
+def select_design_lengths(natural, heptads, want_deltas):
+    """The (design_length, delta_heptads) pairs a run should build.
+
+    `want_deltas` is a set of heptad offsets, or None for every offset
+    `heptads` produces. Offsets are relative to the natural linker, so the same
+    absolute length is the +7 arm of one candidate and the -7 arm of another;
+    selecting on the offset keeps the arm meaning the same across candidates.
+    """
+    out = []
+    for n in in_phase_lengths(natural, heptads):
+        delta = (n - natural) // 7
+        if want_deltas is None or delta in want_deltas:
+            out.append((n, delta))
+    return out
+
+
 def main():
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -188,6 +219,19 @@ def main():
                    help="Skip candidates whose sensor->HAMP gap exceeds this. "
                         "Above ~40 residues the span includes the TM helices, "
                         "and rebuilding those is not linker design (default 40)")
+    p.add_argument("--delta-heptads", default=None,
+                   help="Design only these heptad offsets, comma-separated: "
+                        "\"1\" builds the +7 arm alone, \"-1,0\" builds the "
+                        "shortened and unchanged arms. Default is every offset "
+                        "--heptads produces. One arm can be re-run at a higher "
+                        "--n-designs this way without rebuilding the others; "
+                        "the +7 arm needs it, because trajectory scores there "
+                        "scatter while -7 and 0 reproduce to within a fraction "
+                        "of a percent.")
+    p.add_argument("--dr-cycles", type=int, default=3,
+                   help="Rosetta remodel:dr_cycles, the design-refine cycles "
+                        "each trajectory runs (default 3). Raising it deepens "
+                        "sampling per trajectory, at proportional cost.")
     p.add_argument("--quick", action="store_true",
                    help="Rosetta remodel:quick_and_dirty -- much faster, "
                         "coarser backbones. Use for a first pass to confirm "
@@ -202,6 +246,12 @@ def main():
                         "an existing model is re-scored rather than recomputed, "
                         "so an interrupted run resumes where it stopped.")
     args = p.parse_args()
+
+    try:
+        want_deltas = parse_delta_heptads(args.delta_heptads)
+    except ValueError:
+        sys.exit(f"--delta-heptads takes comma-separated integers; got "
+                 f"{args.delta_heptads!r}")
 
     cand = pd.read_csv(args.candidates, sep="\t")
     if cand.empty:
@@ -236,7 +286,9 @@ def main():
                             f"{int(r['chain_length'])}"))
             continue
 
-        for n in in_phase_lengths(gap, args.heptads):
+        # Selection happens before a blueprint is written, so a single-arm run
+        # leaves the other arms' blueprints on disk untouched.
+        for n, delta in select_design_lengths(gap, args.heptads, want_deltas):
             bp = outdir / "blueprints" / f"{r['protein_id']}_len{n}.bp"
             write_blueprint(bp, int(r["chain_length"]),
                             int(r["sensor_end"]), int(r["hamp_start"]), n,
@@ -249,16 +301,23 @@ def main():
                 "chain_length": int(r["chain_length"]),
                 "natural_linker": gap,
                 "design_length": n,
-                "delta_heptads": (n - gap) // 7,
+                "delta_heptads": delta,
                 "blueprint": str(bp),
             })
 
+    arms = ("all arms" if want_deltas is None
+            else "heptad offsets " + ",".join(str(d) for d in sorted(want_deltas)))
     print(f"Design matrix: {len(plan)} blueprints "
-          f"over {cand.shape[0] - len(skipped)} candidates")
+          f"over {cand.shape[0] - len(skipped)} candidates ({arms})")
     if skipped:
         print(f"  skipped {len(skipped)}: "
               f"{[f'{p}: {g}' for p, g in skipped[:5]]}")
     if not plan:
+        if want_deltas is not None:
+            sys.exit(f"No blueprint matched --delta-heptads "
+                     f"{args.delta_heptads}. With --heptads {args.heptads} the "
+                     f"available offsets are "
+                     f"{list(range(-args.heptads, args.heptads + 1))}.")
         sys.exit("No candidate passed --max-gap; nothing to design.")
 
     plan_df = pd.DataFrame(plan)
@@ -289,7 +348,8 @@ def main():
 
     qd = "true" if args.quick else "false"
     pyrosetta.init(f"-mute all -remodel:quick_and_dirty {qd} "
-                   f"-remodel:dr_cycles 3 -run:preserve_header")
+                   f"-remodel:dr_cycles {args.dr_cycles} "
+                   f"-run:preserve_header")
 
     sf = pyrosetta.get_fa_scorefxn()
     rows = []
