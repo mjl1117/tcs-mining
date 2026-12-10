@@ -2,7 +2,7 @@
 """Emit a ``tcschimera``-format parts table from this workflow's chimera results.
 
 This is the hand-off point out of the mining workflow and into
-`tcschimera <https://github.com/mjl1117/tcschimera>`_, which turns a parts table
+`tcschimera <https://github.com/mjl1117/tcs-cloning>`_, which turns a parts table
 into chimeric constructs, SOEing/Gibson primers and an assembly plan. The schema
 is tcschimera's own (``docs/parts_schema.md`` there); the canonical field names
 used below are the fields of ``tcschimera.parts.Part``, not the aliases.

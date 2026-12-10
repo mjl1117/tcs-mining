@@ -3,7 +3,7 @@
 A Snakemake workflow that mines bacterial genomes for two-component systems
 (sensor histidine kinases and their response regulators), ranks candidate
 chimeras, and writes a parts table that
-[tcschimera](https://github.com/mjl1117/tcschimera) reads directly.
+[tcschimera](https://github.com/mjl1117/tcs-cloning) reads directly.
 
 Given a set of genomes, it identifies HK/HK pairs that could be joined at the
 HAMP junction to produce a sensor with a new input and a known output, and
@@ -355,8 +355,9 @@ several stages were removed.
 
 ## Related
 
-- [tcschimera](https://github.com/mjl1117/tcschimera) — the design half: parts
-  table in, chimeric constructs, SOEing/Gibson primers and an assembly plan out.
+- [tcschimera](https://github.com/mjl1117/tcs-cloning), the package in the
+  `tcs-cloning` repository — the design half: parts table in, chimeric
+  constructs, SOEing/Gibson primers and an assembly plan out.
 - `docs/tcschimera-crosslink.md` — proposed wording for the link back, for
   whoever maintains that README.
 

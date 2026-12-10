@@ -1,7 +1,7 @@
 """The hand-off out of this workflow and into tcschimera.
 
 This repository stops at ranked candidates. `tcschimera
-<https://github.com/mjl1117/tcschimera>`_ starts from a parts table and ends at
+<https://github.com/mjl1117/tcs-cloning>`_ starts from a parts table and ends at
 oligos you can order, so the two halves meet at that table and nowhere else —
 its own ``src/tcschimera/parts.py`` says the parts table is the hand-off point
 from a genome-mining pipeline. This rule is the other end of that sentence.
