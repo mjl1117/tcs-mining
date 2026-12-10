@@ -143,7 +143,14 @@ esmfold_parts_n: 10
 # PyRosetta is not on a public conda channel, and RFDiffusion is a git checkout.
 linker_design_backend: remodel
 pyrosetta_env: pyrosetta_env     # conda env name holding PyRosetta
-linker_n_designs: 5
+linker_n_designs: 5              # RFDiffusion backend: designs per candidate
+# Remodel backend: floor on trajectories per heptad-offset arm. Each arm gets
+# the larger of this and its measured need (TRAJECTORIES_BY_DELTA in
+# remodel_linker_design.py), so the +7 arm gets 6 where -7 and 0 get 2. Those
+# two reproduce between trajectories to within a percent, while +7 builds seven
+# residues de novo and scatters, so sampling them alike spends most of the
+# compute on the arms that had already converged. Raising this raises every arm.
+linker_trajectory_floor: 2
 linker_heptads: 1                # try lengths within +/- this many heptads
 linker_max_gap: 40               # skip wider gaps: those span the TM helices
 

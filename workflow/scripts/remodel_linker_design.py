@@ -173,6 +173,89 @@ def in_phase_lengths(natural, heptads, floor=4):
     return sorted(set(out))
 
 
+#: Remodel trajectories to run per heptad-offset arm.
+#:
+#: Measured on the 10-candidate design matrix of 2026-12-09, as the median
+#: over proteins of each arm's within-protein score range as a fraction of
+#: that protein's median score:
+#:
+#:   delta  what Remodel does            spread   trajectories
+#:     -1   shortens the linker by 7        1%        2
+#:      0   leaves the linker alone         0%        2
+#:     +1   builds 7 de novo residues      76%        6
+#:
+#: The -7 and 0 arms reproduce to within a percent, so repeat trajectories
+#: there buy nothing. The +7 arm scatters by most of its own score: on
+#: WP_083765715.1 five of six trajectories land near 8800 REU and one at
+#: 2135. An arm is sampled according to how much it scatters, so that the
+#: best-of-N each arm is ranked on rests on comparable sampling.
+#:
+#: Offsets absent here fall back to the --n-designs floor.
+TRAJECTORIES_BY_DELTA = {-1: 2, 0: 2, 1: 6}
+
+#: An arm whose within-protein spread exceeds this fraction of its median
+#: score is reported as under-sampled. The +7 arm sat at 0.43 with 2
+#: trajectories and 0.76 with 6; the range statistic grows with sample size,
+#: so this flags an arm for attention rather than condemning its numbers.
+SPREAD_UNDER_SAMPLED = 0.20
+
+
+def trajectories_for(delta, floor):
+    """How many trajectories an arm gets: its measured need, or the floor.
+
+    `floor` is --n-designs. Taking the maximum means raising --n-designs
+    still raises every arm, while an arm that is known to need more than the
+    floor gets it without the caller having to remember.
+    """
+    return max(int(floor), TRAJECTORIES_BY_DELTA.get(int(delta), int(floor)))
+
+
+def rank_arms(res, spread_warn=SPREAD_UNDER_SAMPLED):
+    """Rank arms on the best trajectory per protein, not on arm medians.
+
+    An arm's median is a statement about its sampling as much as about its
+    designs, and the arms do not sample alike: +7 builds seven de novo
+    residues and scatters, while -7 and 0 reproduce. Ranking on medians
+    therefore placed +7 last at 3366 REU against 2098 for the 0 arm, and
+    sampling it properly moves it to 2127, which is the same number within
+    noise.
+
+    The design carried forward for a protein is its best trajectory, so each
+    protein contributes its minimum score and the arms are compared on the
+    median of those. `spread_median` travels with the ranking so that an arm
+    whose trajectories still disagree is visible in the same table.
+
+    Grouping is by `delta_heptads`, the arm, rather than by `design_length`:
+    the same absolute length is the +7 arm of one candidate and the -7 arm of
+    another whenever natural linker lengths differ, and grouping on length
+    would average those together.
+    """
+    if res.empty:
+        return pd.DataFrame(columns=["n_proteins", "n_models", "best_median",
+                                     "spread_median", "under_sampled"])
+    scored = res[res["total_score"].notna()]
+    if "length_ok" in scored.columns:
+        scored = scored[scored["length_ok"]]
+    if scored.empty:
+        return pd.DataFrame(columns=["n_proteins", "n_models", "best_median",
+                                     "spread_median", "under_sampled"])
+    per_protein = scored.groupby(["delta_heptads", "protein_id"])["total_score"]
+    stats = pd.DataFrame({"best": per_protein.min(),
+                          "median": per_protein.median(),
+                          "rng": per_protein.max() - per_protein.min()})
+    stats["spread"] = (stats["rng"] / stats["median"]).replace(
+        [float("inf"), float("-inf")], float("nan"))
+    by_arm = stats.groupby(level="delta_heptads")
+    out = pd.DataFrame({
+        "n_proteins": by_arm.size(),
+        "n_models": scored.groupby("delta_heptads").size(),
+        "best_median": by_arm["best"].median(),
+        "spread_median": by_arm["spread"].median(),
+    })
+    out["under_sampled"] = out["spread_median"] > spread_warn
+    return out.sort_values("best_median")
+
+
 def parse_delta_heptads(spec):
     """Turn a --delta-heptads string into a set of offsets, or None for all.
 
@@ -210,8 +293,12 @@ def main():
     p.add_argument("--candidates", required=True,
                    help="results/rfdiffusion/candidates_for_design.tsv")
     p.add_argument("--outdir", required=True)
-    p.add_argument("--n-designs", type=int, default=5,
-                   help="Remodel trajectories per length (default 5)")
+    p.add_argument("--n-designs", type=int, default=2,
+                   help="Floor on Remodel trajectories per arm (default 2). "
+                        "An arm listed in TRAJECTORIES_BY_DELTA gets the "
+                        "larger of this and its measured need, so the +7 arm "
+                        "gets 6 trajectories where -7 and 0 get 2; raising "
+                        "this raises every arm.")
     p.add_argument("--heptads", type=int, default=1,
                    help="Try natural length +/- this many heptads (default 1, "
                         "i.e. three lengths: -7, 0, +7)")
@@ -396,7 +483,8 @@ def main():
     todo = plan[:args.limit] if args.limit else plan
     for rec in todo:
         pose_in = pyrosetta.pose_from_pdb(rec["af2_pdb"])
-        for i in range(args.n_designs):
+        n_traj = trajectories_for(rec["delta_heptads"], args.n_designs)
+        for i in range(n_traj):
             out = (outdir /
                    f"{rec['protein_id']}_len{rec['design_length']}_{i}.pdb")
             if out.exists() and out.stat().st_size > 0 and not args.overwrite:
@@ -462,8 +550,23 @@ def main():
               f"are not heptad-register variants. Affected design lengths: "
               f"{sorted(int(x) for x in bad['design_length'].unique())}")
     if not res.empty:
-        print(res.groupby("design_length")["total_score"]
-                 .agg(["count", "min", "median"]).to_string())
+        ranked = rank_arms(res)
+        if ranked.empty:
+            print("\nNo scored, correct-length models to rank.")
+        else:
+            print("\nArms ranked on the best trajectory per protein "
+                  "(delta_heptads = heptad offset from the natural linker):")
+            print(ranked.to_string(float_format=lambda v: f"{v:.3f}"))
+            under = ranked[ranked["under_sampled"]]
+            for delta, row in under.iterrows():
+                print(f"  delta {delta:+d} is under-sampled: its trajectories "
+                      f"span {row['spread_median']:.0%} of the median score, so "
+                      f"best_median {row['best_median']:.0f} REU is a floor "
+                      f"that more trajectories would lower. Re-run it with "
+                      f"--delta-heptads {delta} --n-designs "
+                      f"{2 * int(row['n_models'] / max(row['n_proteins'], 1))}.")
+            print(res.groupby("design_length")["total_score"]
+                     .agg(["count", "min", "median"]).to_string())
 
 
 if __name__ == "__main__":

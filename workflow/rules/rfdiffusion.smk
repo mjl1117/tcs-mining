@@ -106,6 +106,7 @@ rule design_linkers:
     params:
         backend=LINKER_DESIGN_BACKEND,
         n_designs=config.get("linker_n_designs", 5),
+        traj_floor=config.get("linker_trajectory_floor", 2),
         heptads=config.get("linker_heptads", 1),
         max_gap=config.get("linker_max_gap", 40),
         # PyRosetta and RFDiffusion both live outside this workflow's conda
@@ -121,7 +122,7 @@ rule design_linkers:
                 {SCRIPTS}/remodel_linker_design.py \
                 --candidates {input} \
                 --outdir     {output} \
-                --n-designs  {params.n_designs} \
+                --n-designs  {params.traj_floor} \
                 --heptads    {params.heptads} \
                 --max-gap    {params.max_gap}
         elif [ "{params.backend}" = "rfdiffusion" ]; then
